@@ -1,0 +1,6277 @@
+<?xml version="1.0" encoding="utf-8"?>
+<roblox xmlns:xmime="http://www.w3.org/2005/05/xmlmime" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://www.roblox.com/roblox.xsd" version="4">
+	<External>null</External>
+	<External>nil</External>
+	<Item class="Workspace" referent="RBX1">
+		<Properties>
+			<string name="Name">Workspace</string>
+			<bool name="StreamingEnabled">false</bool>
+		</Properties>
+		<Item class="Terrain" referent="RBX2">
+			<Properties>
+				<string name="Name">Terrain</string>
+			</Properties>
+		</Item>
+	</Item>
+	<Item class="Lighting" referent="RBX3">
+		<Properties>
+			<string name="Name">Lighting</string>
+		</Properties>
+	</Item>
+	<Item class="ReplicatedStorage" referent="RBX4">
+		<Properties>
+			<string name="Name">ReplicatedStorage</string>
+		</Properties>
+		<Item class="Folder" referent="RBX5">
+			<Properties>
+				<string name="Name">Shared</string>
+			</Properties>
+			<Item class="ModuleScript" referent="RBX6">
+				<Properties>
+					<string name="Name">GameConfig</string>
+					<bool name="Disabled">false</bool>
+					<ProtectedString name="Source"><![CDATA[--!strict
+--[[
+	GameConfig
+	Central, editable match configuration (SDD §2.1, §4).
+	Only the server should treat these values as authoritative; the client
+	receives the values it needs through remote payloads.
+]]
+
+local GameConfig = {}
+
+GameConfig.Version = "1.2"
+
+-- ---------------------------------------------------------------------------
+-- Match / lobby
+-- ---------------------------------------------------------------------------
+
+GameConfig.MinPlayers = 8
+GameConfig.MaxPlayers = 50
+
+-- DevMode lowers the minimum player requirement so the game can be tested
+-- solo or with a friend. Set DevMode = false before a real release.
+GameConfig.DevMode = true
+GameConfig.DevMinPlayers = 1
+
+GameConfig.InitialHealth = 3
+GameConfig.MaxHealth = 3
+GameConfig.DamagePerMiss = 1
+
+GameConfig.BaseScore = 10
+
+-- Consecutive correct answers required to recover 1 HP while at 1 HP.
+GameConfig.RecoveryStreak = 5
+
+-- SDD §4.4 / §17.1: allow recovery to happen multiple times per match.
+-- Set to false if playtesting shows it is too generous.
+GameConfig.AllowRepeatRecovery = true
+
+-- SDD §6.3: match ends when this many (or fewer) players remain.
+GameConfig.PodiumSize = 3
+
+-- ---------------------------------------------------------------------------
+-- Timing (seconds)
+-- ---------------------------------------------------------------------------
+
+GameConfig.SessionDuration = 300
+GameConfig.StartingDuration = 2.5
+GameConfig.RoundIntroDuration = 2
+-- Results stay on screen for a synchronized five-second countdown.
+GameConfig.ResultsDuration = 5
+GameConfig.ResultsSlideDuration = 0.45
+GameConfig.ResultsReturnBuffer = 0.25
+
+-- Queue timing lives per mode in Shared/ModeConfig. DevMode shortens the
+-- countdowns so a full 15 second wait is not needed during local tests.
+GameConfig.DevQueueCountdown = 3
+GameConfig.DevFullQueueCountdown = 2
+
+-- How often the lobby queue engine validates platforms and countdowns.
+GameConfig.QueueTick = 0.2
+
+-- Lobby queue hardening / UX timing (Lobby & Mode Selection SDD §7 / §10).
+-- Minimum seconds between accepted Ready/Unready requests from one player.
+GameConfig.LobbyActionCooldown = 0.35
+-- A ready player must remain outside their platform this long before being
+-- automatically removed from the queue.
+GameConfig.LobbyPlatformExitGrace = 0.5
+-- Mode cooldown after a dispatch finishes, before the queue accepts players.
+GameConfig.QueueCooldown = 1
+
+-- Server loop timing.
+GameConfig.AnswerTick = 0.05
+GameConfig.AnswerGrace = 0.06
+
+-- ---------------------------------------------------------------------------
+-- Scoring
+-- ---------------------------------------------------------------------------
+
+-- Multiplier tiers, highest matching tier wins.
+GameConfig.StreakTiers = {
+	{ min = 10, multiplier = 2.0 },
+	{ min = 5, multiplier = 1.5 },
+	{ min = 3, multiplier = 1.2 },
+	{ min = 1, multiplier = 1.0 },
+}
+
+-- ---------------------------------------------------------------------------
+-- Networking
+-- ---------------------------------------------------------------------------
+
+-- Minimum seconds between accepted submissions from one player.
+GameConfig.AnswerCooldown = 0.15
+
+-- ---------------------------------------------------------------------------
+-- Presentation
+-- ---------------------------------------------------------------------------
+-- Sound ids are optional. Empty strings are ignored safely by AudioController,
+-- so the game runs with no audio assets configured.
+GameConfig.Sounds = {
+	AnswerCorrect = "",
+	AnswerWrong = "",
+	SniperShot = "",
+	Eliminated = "",
+	Victory = "",
+	Countdown = "",
+}
+
+function GameConfig.MinimumPlayers(): number
+	if GameConfig.DevMode then
+		return math.max(1, math.min(GameConfig.MinPlayers, GameConfig.DevMinPlayers))
+	end
+	return GameConfig.MinPlayers
+end
+
+return GameConfig
+]]></ProtectedString>
+				</Properties>
+			</Item>
+			<Item class="ModuleScript" referent="RBX7">
+				<Properties>
+					<string name="Name">ModeConfig</string>
+					<bool name="Disabled">false</bool>
+					<ProtectedString name="Source"><![CDATA[--!strict
+--[[
+	ModeConfig
+	Canonical mode catalogue shared by the server and the client
+	(True or False - Lobby & Mode Selection SDD v1.0 §4.2 / §6).
+
+	`ModeId` is the stable identity of a mode. Visual names, platform parts
+	and decorations can change freely; code, queues and match dispatch must
+	always key on the ModeId.
+
+	Mode gameplay differences (MVP):
+		BattleGround  - battle royale: no health recovery, ends at 1 survivor
+		CasualStage   - SDD rules: recovery at 1 HP, top-3 podium ends the match
+		RankedRace    - casual rules, statistics stored separately; disabled
+		                by default and shown as Coming Soon
+
+	Queue configuration lives on each entry (SDD §6): Enabled, MinPlayers,
+	MaxPlayers, QueueCountdownSeconds and FullQueueCountdownSeconds. The
+	server validates these values at startup in ModeRegistry.
+]]
+
+local GameConfig = require(script.Parent.GameConfig)
+
+local ModeConfig = {}
+
+ModeConfig.Order = { "BattleGround", "CasualStage", "RankedRace" }
+ModeConfig.Default = "BattleGround"
+
+-- Old ids kept only for save-data / analytics compatibility. Gameplay and
+-- networking must always use the canonical ModeId above.
+ModeConfig.LegacyAliases = {
+	CASUAL = "CasualStage",
+	BG = "BattleGround",
+	RANKED = "RankedRace",
+}
+
+ModeConfig.Modes = {
+	BattleGround = {
+		id = "BattleGround",
+		label = "BATTLE GROUND",
+		shortLabel = "BATTLE GROUND",
+		tagline = "Last one standing",
+		description = "Answer correctly and survive.",
+		accent = Color3.fromRGB(230, 132, 70),
+		allowRecovery = false,
+		podiumSize = 1,
+		ranked = false,
+
+		queue = {
+			Enabled = true,
+			MinPlayers = 8, -- proposed default; confirm with playtesting
+			MaxPlayers = 20, -- MVP target
+			QueueCountdownSeconds = 15,
+			FullQueueCountdownSeconds = 5,
+		},
+	},
+
+	CasualStage = {
+		id = "CasualStage",
+		label = "CASUAL STAGE",
+		shortLabel = "CASUAL",
+		tagline = "Classic quiz",
+		description = "Play for fun and reach the podium.",
+		accent = Color3.fromRGB(84, 148, 255),
+		allowRecovery = true,
+		podiumSize = 3,
+		ranked = false,
+
+		queue = {
+			Enabled = true,
+			MinPlayers = 2, -- placeholder for playtesting
+			MaxPlayers = 20,
+			QueueCountdownSeconds = 15,
+			FullQueueCountdownSeconds = 5,
+		},
+	},
+
+	RankedRace = {
+		id = "RankedRace",
+		label = "RANKED RACE",
+		shortLabel = "RANKED",
+		tagline = "Competitive ladder",
+		description = "Casual rules with a separate ranked leaderboard.",
+		accent = Color3.fromRGB(226, 190, 92),
+		allowRecovery = true,
+		podiumSize = 3,
+		ranked = true,
+
+		queue = {
+			Enabled = true,
+			MinPlayers = 2, -- placeholder for playtesting
+			MaxPlayers = 20,
+			QueueCountdownSeconds = 15,
+			FullQueueCountdownSeconds = 5,
+		},
+	},
+}
+
+--[[
+	Server-facing aliases. The lobby/queue layer reads flat fields
+	(`enabled`, `maxPlayers`, countdown names, `platform`) while gameplay
+	reads the canonical nested `queue` table. Keeping both in one module makes
+	configuration a single edit point (SDD §6).
+]]
+local PLATFORM_LAYOUT: { [string]: { position: Vector3, size: Vector3 } } = {
+	BattleGround = {
+		position = Vector3.new(-26, 0, 366),
+		size = Vector3.new(20, 0.8, 20),
+	},
+	CasualStage = {
+		position = Vector3.new(0, 0, 366),
+		size = Vector3.new(20, 0.8, 20),
+	},
+	RankedRace = {
+		position = Vector3.new(26, 0, 366),
+		size = Vector3.new(20, 0.8, 20),
+	},
+}
+
+local modesTable = ModeConfig.Modes :: any
+for modeId, mode in pairs(modesTable) do
+	local queue = mode.queue
+	mode.enabled = queue.Enabled
+	mode.minPlayers = queue.MinPlayers
+	mode.maxPlayers = queue.MaxPlayers
+	mode.queueCountdown = queue.QueueCountdownSeconds
+	mode.fullQueueCountdown = queue.FullQueueCountdownSeconds
+	mode.platform = PLATFORM_LAYOUT[modeId]
+end
+
+-- Resolves a raw id (canonical or legacy) to a canonical ModeId, or nil.
+function ModeConfig.Resolve(modeId: any): string?
+	if type(modeId) ~= "string" then
+		return nil
+	end
+	if ModeConfig.Modes[modeId] then
+		return modeId
+	end
+	local alias = ModeConfig.LegacyAliases[modeId]
+	if alias and ModeConfig.Modes[alias] then
+		return alias
+	end
+	return nil
+end
+
+function ModeConfig.IsValid(modeId: any): boolean
+	return ModeConfig.Resolve(modeId) ~= nil
+end
+
+function ModeConfig.Get(modeId: any)
+	local resolved = ModeConfig.Resolve(modeId)
+	if resolved then
+		return ModeConfig.Modes[resolved]
+	end
+	return ModeConfig.Modes[ModeConfig.Default]
+end
+
+-- Effective minimum for the current environment. DevMode lowers every mode
+-- to a single player so the flow can be tested solo.
+function ModeConfig.MinPlayersFor(modeId: any, devMode: boolean?, devMinPlayers: number?): number
+	local mode = ModeConfig.Get(modeId)
+	if devMode then
+		local dev = devMinPlayers or GameConfig.DevMinPlayers
+		return math.max(1, math.min(mode.queue.MinPlayers, dev))
+	end
+	return mode.queue.MinPlayers
+end
+
+function ModeConfig.EffectiveMinPlayers(modeId: any): number
+	return ModeConfig.MinPlayersFor(modeId, GameConfig.DevMode, GameConfig.DevMinPlayers)
+end
+
+-- DevMode also shortens countdowns so local tests do not sit idle for 15s.
+function ModeConfig.EffectiveCountdown(modeId: any, full: boolean): number
+	local mode = ModeConfig.Get(modeId)
+	local configured = if full then mode.queue.FullQueueCountdownSeconds else mode.queue.QueueCountdownSeconds
+	if GameConfig.DevMode then
+		return if full then GameConfig.DevFullQueueCountdown else GameConfig.DevQueueCountdown
+	end
+	return configured
+end
+
+return ModeConfig
+]]></ProtectedString>
+				</Properties>
+			</Item>
+			<Item class="ModuleScript" referent="RBX8">
+				<Properties>
+					<string name="Name">Net</string>
+					<bool name="Disabled">false</bool>
+					<ProtectedString name="Source"><![CDATA[--!strict
+--[[
+	Net
+	RemoteEvent access plus server-side creation (SDD §9).
+
+	Client code must use Net.get(), which waits for the server-created folder.
+]]
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local RunService = game:GetService("RunService")
+
+local Net = {}
+
+Net.RemoteNames = {
+	"MatchUpdate",
+	"QuestionUpdate",
+	"SubmitAnswer",
+	"AnswerFeedback",
+	"PlayerStateUpdate",
+	"EliminationEvent",
+	"ResultsUpdate",
+	-- Lobby queue (Lobby & Mode Selection SDD v1.0).
+	"RequestReady",
+	"RequestUnready",
+	"QueueUpdate",
+	"LobbyStateUpdate",
+	"ModePanelUpdate",
+	-- Additional visual-feedback channel for the sniper sequence. Damage is
+	-- already decided by the server before this event is fired.
+	"SniperEvent",
+}
+
+Net.WAIT_TIMEOUT = 15
+
+function Net.folder(): Folder?
+	local existing = ReplicatedStorage:FindFirstChild("Remotes")
+	if existing and existing:IsA("Folder") then
+		return existing
+	end
+
+	if RunService:IsServer() then
+		local folder = Instance.new("Folder")
+		folder.Name = "Remotes"
+		folder.Parent = ReplicatedStorage
+		return folder
+	end
+
+	local waited = ReplicatedStorage:WaitForChild("Remotes", Net.WAIT_TIMEOUT)
+	return if waited and waited:IsA("Folder") then waited else nil
+end
+
+function Net.setup()
+	assert(RunService:IsServer(), "Net.setup can only run on the server")
+
+	local folder = Net.folder()
+	assert(folder, "Failed to create Remotes folder")
+
+	for _, name in ipairs(Net.RemoteNames) do
+		if not folder:FindFirstChild(name) then
+			local remote = Instance.new("RemoteEvent")
+			remote.Name = name
+			remote.Parent = folder
+		end
+	end
+end
+
+function Net.get(name: string): RemoteEvent?
+	local folder = Net.folder()
+	if not folder then
+		warn(`[Net] Remotes folder unavailable while getting {name}`)
+		return nil
+	end
+
+	local remote = folder:FindFirstChild(name)
+	if not remote then
+		if RunService:IsServer() then
+			remote = Instance.new("RemoteEvent")
+			remote.Name = name
+			remote.Parent = folder
+		else
+			remote = folder:WaitForChild(name, Net.WAIT_TIMEOUT)
+		end
+	end
+
+	if remote and remote:IsA("RemoteEvent") then
+		return remote
+	end
+
+	warn(`[Net] RemoteEvent {name} not found`)
+	return nil
+end
+
+return Net
+]]></ProtectedString>
+				</Properties>
+			</Item>
+			<Item class="ModuleScript" referent="RBX9">
+				<Properties>
+					<string name="Name">RoundConfig</string>
+					<bool name="Disabled">false</bool>
+					<ProtectedString name="Source"><![CDATA[--!strict
+--[[
+	RoundConfig
+	Five-round question pacing (SDD §2.2 / §3.3).
+
+	Total questions per player = 45. Each round is designed to take roughly
+	60 seconds, so the maximum match length is 300 seconds.
+
+	`weights` is a difficulty distribution used by QuestionService. Difficulty
+	values map to QuestionBank.difficulty:
+		1 = easy, 2 = medium, 3 = hard
+]]
+
+export type RoundDefinition = {
+	round: number,
+	questions: number,
+	secondsPerQuestion: number,
+	label: string,
+	weights: { [number]: number },
+}
+
+local RoundConfig: { RoundDefinition } = {
+	{
+		round = 1,
+		questions = 4,
+		secondsPerQuestion = 15,
+		label = "Easy",
+		weights = { [1] = 100 },
+	},
+	{
+		round = 2,
+		questions = 5,
+		secondsPerQuestion = 12,
+		label = "Easy - Medium",
+		weights = { [1] = 50, [2] = 50 },
+	},
+	{
+		round = 3,
+		questions = 6,
+		secondsPerQuestion = 10,
+		label = "Medium",
+		weights = { [2] = 100 },
+	},
+	{
+		round = 4,
+		questions = 10,
+		secondsPerQuestion = 6,
+		label = "Medium - Hard",
+		weights = { [2] = 50, [3] = 50 },
+	},
+	{
+		round = 5,
+		questions = 20,
+		secondsPerQuestion = 3,
+		label = "Hard",
+		weights = { [3] = 100 },
+	},
+}
+
+function RoundConfig.TotalQuestions(): number
+	local total = 0
+	for _, round in ipairs(RoundConfig) do
+		total += round.questions
+	end
+	return total
+end
+
+return RoundConfig
+]]></ProtectedString>
+				</Properties>
+			</Item>
+			<Item class="ModuleScript" referent="RBX10">
+				<Properties>
+					<string name="Name">ThemeConfig</string>
+					<bool name="Disabled">false</bool>
+					<ProtectedString name="Source"><![CDATA[--!strict
+--[[
+	ThemeConfig
+	Asset/theme indirection (SDD §13). Gameplay code never looks up
+	theme-specific instance names directly; it uses CollectionService tags
+	("ArenaSpawn", "LobbySpawn", "SniperBarrel", "SniperTower").
+
+	The MVP map is generated procedurally by ServerScriptService/MapBuilder,
+	so these entries only describe palette and naming for the current theme.
+]]
+
+local ThemeConfig = {
+	ActiveTheme = "GLADIATOR",
+
+	Themes = {
+		GLADIATOR = {
+			map = "GladiatorArena",
+			tower = "GladiatorTower",
+			sniper = "GladiatorGuard",
+			floorColor = Color3.fromRGB(120, 112, 96),
+			accentColor = Color3.fromRGB(196, 92, 72),
+			skyTint = Color3.fromRGB(120, 150, 190),
+		},
+
+		SAFARI = {
+			map = "SafariIsland",
+			tower = "SafariWatchtower",
+			sniper = "SafariRanger",
+			floorColor = Color3.fromRGB(126, 142, 88),
+			accentColor = Color3.fromRGB(190, 150, 84),
+			skyTint = Color3.fromRGB(140, 165, 200),
+		},
+	},
+}
+
+function ThemeConfig.Current()
+	return ThemeConfig.Themes[ThemeConfig.ActiveTheme] or ThemeConfig.Themes.GLADIATOR
+end
+
+return ThemeConfig
+]]></ProtectedString>
+				</Properties>
+			</Item>
+			<Item class="ModuleScript" referent="RBX11">
+				<Properties>
+					<string name="Name">Types</string>
+					<bool name="Disabled">false</bool>
+					<ProtectedString name="Source"><![CDATA[--!strict
+--[[
+	Types
+	Shared Luau type definitions used for documentation and editor
+	autocompletion. This module has no runtime behaviour.
+]]
+
+export type PlayerStatus = "ALIVE" | "ELIMINATED"
+
+export type MatchState =
+	"WAITING"
+	| "STARTING"
+	| "ROUND_INTRO"
+	| "QUESTION_START"
+	| "QUESTION_ACTIVE"
+	| "QUESTION_EVALUATION"
+	| "ELIMINATION"
+	| "MATCH_END"
+	| "RESULTS"
+	| "RETURN_TO_LOBBY"
+
+-- Lobby & Mode Selection SDD v1.0 §8.1 / §8.2
+export type LobbyPlayerState = "LOBBY" | "READY" | "LOCKED" | "DISPATCHING" | "IN_MATCH"
+
+export type QueueState =
+	"WAITING_FOR_PLAYERS"
+	| "COUNTDOWN"
+	| "LOCKED"
+	| "DISPATCHING"
+	| "COOLDOWN"
+	| "DISABLED"
+
+export type ModeId = "BattleGround" | "CasualStage" | "RankedRace"
+
+export type ReadyRequest = {
+	modeId: ModeId,
+}
+
+export type Question = {
+	id: string,
+	category: string,
+	difficulty: number,
+	statement: string,
+	answer: boolean,
+	explanation: string,
+	enabled: boolean,
+}
+
+export type PlayerMatchData = {
+	userId: number,
+	displayName: string,
+	health: number,
+	score: number,
+	streak: number,
+	highestStreak: number,
+	correctAnswers: number,
+	incorrectAnswers: number,
+	unansweredQuestions: number,
+	status: PlayerStatus,
+	survivalTime: number,
+	currentQuestionId: string?,
+	hasAnswered: boolean,
+}
+
+export type AnswerPayload = {
+	questionId: string,
+	answer: boolean,
+}
+
+export type Reward = {
+	id: string,
+	name: string,
+	rarity: string,
+}
+
+export type PlayerData = {
+	version: number,
+	statistics: {
+		totalMatches: number,
+		totalWins: number,
+		totalPodiums: number,
+		totalQuestionsAnswered: number,
+		totalCorrectAnswers: number,
+		highestStreak: number,
+		totalScore: number,
+	},
+	collection: {
+		books: { Reward },
+		equippedBook: string?,
+	},
+}
+
+return {}
+]]></ProtectedString>
+				</Properties>
+			</Item>
+		</Item>
+	</Item>
+	<Item class="ServerScriptService" referent="RBX12">
+		<Properties>
+			<string name="Name">ServerScriptService</string>
+		</Properties>
+		<Item class="Folder" referent="RBX13">
+			<Properties>
+				<string name="Name">Data</string>
+			</Properties>
+			<Item class="ModuleScript" referent="RBX14">
+				<Properties>
+					<string name="Name">Books</string>
+					<bool name="Disabled">false</bool>
+					<ProtectedString name="Source"><![CDATA[--!strict
+--[[
+	Books (SERVER-ONLY)
+	MVP Book reward catalogue (SDD §12). Visual assets are intentionally not
+	required: a Book is data plus its rarity for now.
+]]
+
+export type Book = {
+	id: string,
+	name: string,
+	rarity: string,
+	description: string,
+}
+
+local Books = {
+	COMMON = {
+		{ id = "BOOK_C01", name = "Worn Notebook", rarity = "COMMON", description = "A survivor's scribbles." },
+		{ id = "BOOK_C02", name = "Pocket Almanac", rarity = "COMMON", description = "Handy facts for a long match." },
+		{ id = "BOOK_C03", name = "Chalk Tablet", rarity = "COMMON", description = "Proof you answered at least a few." },
+	},
+	RARE = {
+		{ id = "BOOK_R01", name = "Scholar's Tome", rarity = "RARE", description = "Awarded for a strong placement." },
+		{ id = "BOOK_R02", name = "Golden Almanac", rarity = "RARE", description = "Bound in gold-trimmed leather." },
+	},
+	EPIC = {
+		{ id = "BOOK_E01", name = "Arena Codex", rarity = "EPIC", description = "Reserved for podium finishers." },
+		{ id = "BOOK_E02", name = "Sniper's Ledger", rarity = "EPIC", description = "It records every near miss." },
+	},
+	LEGENDARY = {
+		{ id = "BOOK_L01", name = "Tome of Truth", rarity = "LEGENDARY", description = "Only champions may carry it." },
+	},
+}
+
+return Books
+]]></ProtectedString>
+				</Properties>
+			</Item>
+			<Item class="ModuleScript" referent="RBX15">
+				<Properties>
+					<string name="Name">QuestionBank</string>
+					<bool name="Disabled">false</bool>
+					<ProtectedString name="Source"><![CDATA[--!strict
+--[[
+	QuestionBank (SERVER-ONLY)
+	Central question storage (SDD §3).
+
+	Rules:
+	- Never parent this module into ReplicatedStorage.
+	- `answer` is the answer key and must never be sent to clients.
+	- Keep ids unique; ids are used for per-player history and analytics.
+
+	Difficulty: 1 = easy, 2 = medium, 3 = hard.
+]]
+
+export type Question = {
+	id: string,
+	category: string,
+	difficulty: number,
+	statement: string,
+	answer: boolean,
+	explanation: string,
+	enabled: boolean,
+}
+
+local function q(
+	id: string,
+	category: string,
+	difficulty: number,
+	statement: string,
+	answer: boolean,
+	explanation: string
+): Question
+	return {
+		id = id,
+		category = category,
+		difficulty = difficulty,
+		statement = statement,
+		answer = answer,
+		explanation = explanation,
+		enabled = true,
+	}
+end
+
+local QuestionBank: { Question } = {
+	-- -----------------------------------------------------------------
+	-- Easy (difficulty 1)
+	-- -----------------------------------------------------------------
+	q("SCI_001", "Science", 1, "The Earth revolves around the Sun.", true, "The Earth orbits the Sun once roughly every 365 days."),
+	q("SCI_002", "Science", 1, "The Sun is a star.", true, "The Sun is a medium-sized main-sequence star."),
+	q("BIO_001", "Biology", 1, "Fish breathe using lungs.", false, "Fish absorb oxygen from water using gills."),
+	q("GEO_001", "Geography", 1, "Mount Everest is the highest mountain above sea level.", true, "Everest's summit is about 8,849 m above sea level."),
+	q("GEO_002", "Geography", 1, "The capital of Japan is Tokyo.", true, "Tokyo has been Japan's capital since 1868."),
+	q("MAT_001", "Math", 1, "A triangle has four sides.", false, "A triangle has three sides; four-sided shapes are quadrilaterals."),
+	q("SCI_003", "Science", 1, "Ice is frozen water.", true, "Water becomes ice at 0 degrees Celsius at standard pressure."),
+	q("BIO_002", "Biology", 1, "Spiders have six legs.", false, "Spiders are arachnids and have eight legs."),
+	q("BIO_003", "Biology", 1, "Humans have three hearts.", false, "Humans have one heart with four chambers."),
+	q("AST_001", "Astronomy", 1, "The Moon is a planet.", false, "The Moon is a natural satellite of Earth."),
+	q("BIO_004", "Biology", 1, "Honey is made by bees.", true, "Bees produce honey from flower nectar."),
+	q("SCI_004", "Science", 1, "Lightning is hotter than the surface of the Sun.", true, "A lightning channel can exceed 30,000 K, far hotter than the Sun's surface."),
+	q("BIO_005", "Biology", 1, "Penguins can fly.", false, "Penguins are flightless birds; they swim instead."),
+	q("GEO_003", "Geography", 1, "The Pacific is the largest ocean on Earth.", true, "The Pacific covers about one third of the planet's surface."),
+	q("SCI_005", "Science", 1, "Sound travels faster in water than in air.", true, "Sound moves roughly 4.3 times faster in water than in air."),
+	q("CAL_001", "Calendar", 1, "A common year has 365 days.", true, "A common year has 365 days; a leap year has 366."),
+	q("BIO_006", "Biology", 1, "Bats are birds.", false, "Bats are mammals; they give birth and produce milk."),
+	q("CHE_001", "Chemistry", 1, "The chemical symbol for gold is Au.", true, "Au comes from the Latin word aurum."),
+	q("BIO_007", "Biology", 1, "Plants need carbon dioxide to photosynthesize.", true, "Plants use CO2, water and light to make sugars."),
+	q("MAT_002", "Math", 1, "A kilometer is longer than a mile.", false, "One mile is about 1.609 kilometers."),
+	q("BIO_008", "Biology", 1, "Bananas grow on trees.", false, "Bananas grow on large herbaceous plants, not woody trees."),
+	q("GEO_004", "Geography", 1, "The Great Wall of China is in Asia.", true, "The Great Wall is located in northern China."),
+	q("BIO_009", "Biology", 1, "Camels store water in their humps.", false, "Humps store fat, which also acts as an energy reserve."),
+	q("CHE_002", "Chemistry", 1, "Water boils at 100 degrees Celsius at sea level.", true, "At standard atmospheric pressure water boils at 100 C."),
+
+	-- -----------------------------------------------------------------
+	-- Medium (difficulty 2)
+	-- -----------------------------------------------------------------
+	q("BIO_010", "Biology", 2, "An adult human body typically has 206 bones.", true, "Babies start with more bones that later fuse."),
+	q("SCI_006", "Science", 2, "Sound travels fastest in a vacuum.", false, "Sound needs a medium; it cannot travel through a vacuum."),
+	q("GEO_005", "Geography", 2, "The Nile flows into the Mediterranean Sea.", true, "The Nile drains into the Mediterranean near Egypt's coast."),
+	q("AST_002", "Astronomy", 2, "Venus is the hottest planet in the solar system.", true, "A runaway greenhouse effect keeps Venus around 465 C."),
+	q("BIO_011", "Biology", 2, "DNA stands for deoxyribonucleic acid.", true, "DNA stores genetic instructions in cells."),
+	q("AST_003", "Astronomy", 2, "Jupiter is the largest planet in the solar system.", true, "Jupiter's mass is more than twice all other planets combined."),
+	q("HIS_001", "History", 2, "The French Revolution began in 1789.", true, "The storming of the Bastille took place on 14 July 1789."),
+	q("BIO_012", "Biology", 2, "Sharks are mammals.", false, "Sharks are cartilaginous fish."),
+	q("CAL_002", "Calendar", 2, "Century years are leap years only when divisible by 400.", true, "1900 was not a leap year; 2000 was."),
+	q("GEO_006", "Geography", 2, "The Great Barrier Reef lies off the coast of Brazil.", false, "It lies off the coast of Queensland, Australia."),
+	q("AST_004", "Astronomy", 2, "Mercury is the closest planet to the Sun.", true, "Mercury orbits the Sun at an average of about 58 million km."),
+	q("HIS_002", "History", 2, "The Berlin Wall fell in 1989.", true, "The wall opened on 9 November 1989."),
+	q("BIO_013", "Biology", 2, "Octopuses have three hearts.", true, "Two pump blood to the gills and one to the body."),
+	q("GEO_007", "Geography", 2, "Mount Kilimanjaro is in Kenya.", false, "Kilimanjaro is in Tanzania."),
+	q("HIS_003", "History", 2, "The Eiffel Tower was built for the 1889 World's Fair.", true, "It served as the entrance arch for the Exposition Universelle."),
+	q("SCI_007", "Science", 2, "Water expands when it freezes.", true, "This is why ice floats on liquid water."),
+	q("BIO_014", "Biology", 2, "The human brain uses about 20 percent of the body's oxygen.", true, "The brain is metabolically expensive despite its small mass."),
+	q("GEO_008", "Geography", 2, "The Sahara is the largest desert on Earth.", false, "Antarctica is the largest desert; the Sahara is the largest hot desert."),
+	q("BIO_015", "Biology", 2, "Photosynthesis releases oxygen as a by-product.", true, "Oxygen is released when water is split during photosynthesis."),
+	q("HIS_004", "History", 2, "The Statue of Liberty was a gift from France.", true, "France gifted it to the United States in 1886."),
+	q("GEO_009", "Geography", 2, "A nautical mile is longer than a statute mile.", true, "One nautical mile is 1,852 m versus 1,609 m."),
+	q("CHE_003", "Chemistry", 2, "Gold is a good conductor of electricity.", true, "Gold's conductivity and corrosion resistance make it useful in electronics."),
+	q("HIS_005", "History", 2, "The first Olympic Games were held in Rome.", false, "The ancient Olympics began at Olympia in Greece."),
+	q("BIO_016", "Biology", 2, "Coral is an animal, not a plant.", true, "Corals are colonies of tiny animals called polyps."),
+
+	-- -----------------------------------------------------------------
+	-- Hard (difficulty 3)
+	-- -----------------------------------------------------------------
+	q("SCI_008", "Science", 3, "The speed of light in a vacuum is about 299,792 kilometers per second.", true, "This is the defining constant c used in physics."),
+	q("MAT_003", "Math", 3, "The Pythagorean theorem applies to every triangle.", false, "It only holds for right-angled triangles."),
+	q("BIO_017", "Biology", 3, "The human genome contains roughly 20,000 protein-coding genes.", true, "Estimates cluster around 19,000 to 20,000."),
+	q("SCI_009", "Science", 3, "Absolute zero equals -273.15 degrees Celsius.", true, "0 Kelvin is the lowest possible temperature."),
+	q("MED_001", "Medicine", 3, "Penicillin was discovered by Alexander Fleming.", true, "Fleming noticed mould killing bacteria in 1928."),
+	q("SCI_010", "Science", 3, "The Higgs boson was confirmed at CERN in 2012.", true, "ATLAS and CMS announced the discovery on 4 July 2012."),
+	q("GEO_010", "Geography", 3, "The Mariana Trench is deeper than Mount Everest is tall.", true, "Challenger Deep is about 10,935 m deep."),
+	q("AST_005", "Astronomy", 3, "Pluto was reclassified as a dwarf planet in 2006.", true, "The IAU redefined planet criteria that year."),
+	q("SCI_011", "Science", 3, "Sound waves are transverse waves.", false, "Sound is longitudinal in fluids; only solids support transverse sound."),
+	q("HIS_006", "History", 3, "The Western Roman Empire fell in 476 AD.", true, "Odoacer deposed Romulus Augustulus that year."),
+	q("BIO_018", "Biology", 3, "Mitochondria contain their own DNA.", true, "Mitochondrial DNA is inherited mainly from the mother."),
+	q("HIS_007", "History", 3, "Napoleon was defeated at Waterloo in 1815.", true, "The battle ended his rule on 18 June 1815."),
+	q("AST_006", "Astronomy", 3, "Alpha Centauri is the nearest star system to the Sun.", true, "At about 4.37 light-years away."),
+	q("SCI_012", "Science", 3, "The Coriolis effect makes toilets flush counterclockwise in the Southern Hemisphere.", false, "Toilet rotation is dominated by fixture design, not the Coriolis effect."),
+	q("CHE_004", "Chemistry", 3, "Diamonds are made of carbon.", true, "Diamond is a carbon allotrope with a tetrahedral lattice."),
+	q("TEC_001", "Technology", 3, "The Turing test was proposed by Alan Turing in 1950.", true, "It appeared in his paper Computing Machinery and Intelligence."),
+	q("BIO_019", "Biology", 3, "Osmosis moves water toward the higher solute concentration.", true, "Water crosses toward lower water potential."),
+	q("HIS_008", "History", 3, "The Rosetta Stone was key to deciphering Egyptian hieroglyphs.", true, "It provided parallel scripts including Greek."),
+	q("AST_007", "Astronomy", 3, "Helium is the second most abundant element in the universe.", true, "Only hydrogen is more abundant."),
+	q("HIS_009", "History", 3, "The Hundred Years' War lasted more than 116 years.", true, "It ran from 1337 to 1453, about 116 years."),
+	q("MED_002", "Medicine", 3, "Antibiotics are effective against viruses.", false, "Antibiotics target bacteria, not viruses."),
+	q("SCI_013", "Science", 3, "A light-year is a unit of time.", false, "A light-year is a distance: how far light travels in one year."),
+	q("AST_008", "Astronomy", 3, "Venus rotates in the opposite direction to most planets.", true, "Venus has retrograde rotation and a very long day."),
+	q("CHE_005", "Chemistry", 3, "The pH of a neutral solution at 25 C is 7.", true, "Neutral water has equal hydrogen and hydroxide ion concentrations."),
+}
+
+return QuestionBank
+]]></ProtectedString>
+				</Properties>
+			</Item>
+		</Item>
+		<Item class="Folder" referent="RBX16">
+			<Properties>
+				<string name="Name">Services</string>
+			</Properties>
+			<Item class="ModuleScript" referent="RBX17">
+				<Properties>
+					<string name="Name">AnalyticsService</string>
+					<bool name="Disabled">false</bool>
+					<ProtectedString name="Source"><![CDATA[--!strict
+--[[
+	AnalyticsService
+	MVP analytics: builds a match summary and question-level counters, then
+	logs them. SDD §14 asks for these records; for the MVP they are written to
+	the Studio output and kept in memory so they can later be shipped to a
+	DataStore or an external endpoint without changing call sites.
+]]
+
+local AnalyticsService = {}
+
+local MAX_HISTORY = 20
+
+local history = {}
+local questionStats: { [string]: { attempts: number, correct: number, incorrect: number, timeouts: number } } = {}
+
+function AnalyticsService.RecordAnswer(questionId: string, isCorrect: boolean, timedOut: boolean)
+	local stats = questionStats[questionId]
+	if not stats then
+		stats = { attempts = 0, correct = 0, incorrect = 0, timeouts = 0 }
+		questionStats[questionId] = stats
+	end
+
+	stats.attempts += 1
+	if timedOut then
+		stats.timeouts += 1
+	elseif isCorrect then
+		stats.correct += 1
+	else
+		stats.incorrect += 1
+	end
+end
+
+function AnalyticsService.RecordMatch(summary: any)
+	table.insert(history, summary)
+	if #history > MAX_HISTORY then
+		table.remove(history, 1)
+	end
+
+	print(string.format(
+		"[Analytics] mode=%s match=%s players=%d duration=%.1fs rounds=%d accuracy=%.1f%% eliminations=%d",
+		tostring(summary.mode or "CasualStage"),
+		tostring(summary.matchId),
+		summary.playerCount,
+		summary.duration,
+		summary.roundsReached,
+		summary.averageAccuracy * 100,
+		summary.eliminations
+	))
+end
+
+--[[
+	Lobby / queue funnel events (Lobby & Mode Selection SDD v1.0 §13).
+	Kept generic so new modes and new event fields do not require new code.
+		RecordLobbyEvent("QueueReady", modeId)
+		RecordLobbyEvent("QueueCountdownStarted", { modeId = modeId, seconds = 15 })
+]]
+local lobbyEvents: { [string]: number } = {}
+
+function AnalyticsService.RecordLobbyEvent(eventName: string, payload: any?)
+	lobbyEvents[eventName] = (lobbyEvents[eventName] or 0) + 1
+
+	local modeId = nil
+	local details = {}
+	if type(payload) == "table" then
+		modeId = payload.modeId
+		for key, value in pairs(payload) do
+			table.insert(details, string.format("%s=%s", tostring(key), tostring(value)))
+		end
+		table.sort(details)
+	elseif payload ~= nil then
+		modeId = payload
+		table.insert(details, tostring(payload))
+	end
+
+	if
+		eventName == "QueueLocked"
+		or eventName == "MatchDispatchFailed"
+		or eventName == "QueueCountdownCancelled"
+	then
+		print(`[Analytics] lobby event={eventName} mode={tostring(modeId or "-")} {table.concat(details, " ")}`)
+	end
+end
+
+function AnalyticsService.GetLobbyEvents()
+	return table.clone(lobbyEvents)
+end
+
+function AnalyticsService.GetMatchHistory()
+	return table.clone(history)
+end
+
+function AnalyticsService.GetQuestionStats()
+	return table.clone(questionStats)
+end
+
+return AnalyticsService
+]]></ProtectedString>
+				</Properties>
+			</Item>
+			<Item class="ModuleScript" referent="RBX18">
+				<Properties>
+					<string name="Name">DamageService</string>
+					<bool name="Disabled">false</bool>
+					<ProtectedString name="Source"><![CDATA[--!strict
+--[[
+	DamageService
+	Applies sniper damage and detects elimination (SDD §5.2 / §5.4).
+
+	The server always resolves damage before any client animation is fired;
+	animations never drive gameplay.
+]]
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local GameConfig = require(ReplicatedStorage.Shared.GameConfig)
+local PlayerStateService = require(script.Parent.PlayerStateService)
+
+local DamageService = {}
+
+export type DamageResult = {
+	damage: number,
+	remainingHealth: number,
+	eliminated: boolean,
+	reason: string,
+}
+
+function DamageService.Apply(userId: number, reason: string): DamageResult
+	local state = PlayerStateService.Get(userId)
+	if not state then
+		return { damage = 0, remainingHealth = 0, eliminated = false, reason = reason }
+	end
+
+	if state.status ~= "ALIVE" then
+		return { damage = 0, remainingHealth = state.health, eliminated = false, reason = reason }
+	end
+
+	local damage = math.min(GameConfig.DamagePerMiss, state.health)
+	state.health = math.max(0, state.health - damage)
+
+	local eliminated = state.health <= 0
+	if eliminated then
+		state.status = "ELIMINATED"
+	end
+
+	return {
+		damage = damage,
+		remainingHealth = state.health,
+		eliminated = eliminated,
+		reason = reason,
+	}
+end
+
+return DamageService
+]]></ProtectedString>
+				</Properties>
+			</Item>
+			<Item class="ModuleScript" referent="RBX19">
+				<Properties>
+					<string name="Name">DataService</string>
+					<bool name="Disabled">false</bool>
+					<ProtectedString name="Source"><![CDATA[--!strict
+--[[
+	DataService
+	Persistent player data through DataStoreService (SDD Â§11.3).
+
+	Safety rules:
+	- a failed load never overwrites stored data with defaults
+	- saves are skipped when the load failed
+	- retries use pcall with backoff
+	- a session cache prevents duplicate requests within one server
+]]
+
+local DataStoreService = game:GetService("DataStoreService")
+local Players = game:GetService("Players")
+
+local STORE_NAME = "TrueOrFalse_PlayerData_v1"
+local RETRIES = 3
+
+local DataService = {}
+
+type Session = {
+	data: any,
+	loaded: boolean,
+	canSave: boolean,
+}
+
+-- DataStoreService:GetDataStore can throw when the place is not published to
+-- the web (the default for a freshly opened .rbxlx) or when API access is
+-- disabled. The game must stay playable in that case, just without saving.
+local storeOk, storeResult = pcall(function()
+	return DataStoreService:GetDataStore(STORE_NAME)
+end)
+
+local store = if storeOk then storeResult else nil
+local sessions: { [number]: Session } = {}
+
+if not store then
+	warn(`[DataService] DataStore unavailable ({storeResult}); statistics will not be saved this session`)
+end
+
+local function emptyStatistics()
+	return {
+		totalMatches = 0,
+		totalWins = 0,
+		totalPodiums = 0,
+		totalQuestionsAnswered = 0,
+		totalCorrectAnswers = 0,
+		highestStreak = 0,
+		totalScore = 0,
+	}
+end
+
+local function defaultData()
+	return {
+		version = 1,
+		-- Casual + battle royale share this aggregate.
+		statistics = emptyStatistics(),
+		-- Ranked keeps its own counters so casual games never affect rank.
+		statisticsRanked = emptyStatistics(),
+		collection = {
+			books = {},
+			equippedBook = nil,
+		},
+	}
+end
+
+-- Forward-compatible migration point. Bump `version` and migrate here.
+local function migrate(data: any)
+	if type(data) ~= "table" then
+		return defaultData()
+	end
+
+	data.version = data.version or 1
+	if type(data.statistics) ~= "table" then
+		data.statistics = emptyStatistics()
+	end
+	if type(data.statisticsRanked) ~= "table" then
+		data.statisticsRanked = emptyStatistics()
+	end
+	if type(data.collection) ~= "table" then
+		data.collection = { books = {}, equippedBook = nil }
+	end
+	if type(data.collection.books) ~= "table" then
+		data.collection.books = {}
+	end
+	return data
+end
+
+-- Conditions that can never succeed by retrying: Studio without "Enable Studio
+-- Access to API Services", or a place that is not published. Retrying only
+-- spams the output window and stalls the player for several seconds.
+local PERMANENT_ERRORS = {
+	"studio access to apis is not allowed",
+	"not published",
+	"studioaccessnotallowed",
+}
+
+local function isPermanentFailure(err: any): boolean
+	local message = string.lower(tostring(err))
+	for _, fragment in PERMANENT_ERRORS do
+		if string.find(message, fragment, 1, true) then
+			return true
+		end
+	end
+	return false
+end
+
+local function loadWithRetry(player: Player)
+	local key = `player_{player.UserId}`
+
+	if not store then
+		return false, defaultData()
+	end
+
+	for attempt = 1, RETRIES do
+		local ok, result = pcall(function()
+			return store:GetAsync(key)
+		end)
+
+		if ok then
+			return true, if result then migrate(result) else defaultData()
+		end
+
+		warn(`[DataService] Load attempt {attempt} failed for {player.Name}: {result}`)
+		if isPermanentFailure(result) then
+			break
+		end
+		task.wait(attempt * 1.5)
+	end
+
+	return false, defaultData()
+end
+
+function DataService.Load(player: Player)
+	if sessions[player.UserId] then
+		return
+	end
+
+	local session: Session = {
+		data = defaultData(),
+		loaded = false,
+		canSave = false,
+	}
+	sessions[player.UserId] = session
+
+	task.spawn(function()
+		local ok, data = loadWithRetry(player)
+
+		-- The player may have left while loading.
+		if not sessions[player.UserId] then
+			return
+		end
+
+		session.data = data
+		session.loaded = true
+		session.canSave = ok
+
+		if not ok then
+			warn(`[DataService] Using temporary data for {player.Name}; saving disabled this session`)
+		end
+	end)
+end
+
+function DataService.Get(player: Player)
+	local session = sessions[player.UserId]
+	if not session then
+		return defaultData()
+	end
+	return session.data
+end
+
+function DataService.IsReady(player: Player): boolean
+	local session = sessions[player.UserId]
+	return session ~= nil and session.loaded
+end
+
+-- Returns the statistics block for the mode that was just played. Ranked gets
+-- its own counters; every other mode shares the general block.
+function DataService.GetStatistics(player: Player, modeId: string?)
+	local session = sessions[player.UserId]
+	if not session then
+		return emptyStatistics()
+	end
+	if modeId == "RankedRace" then
+		return session.data.statisticsRanked
+	end
+	return session.data.statistics
+end
+
+-- Applies one completed match to the player's cached statistics and appends a
+-- reward. Ranked matches use a separate counter so they never mix with casual
+-- or battle-royale games. Saving is deferred to Save().
+function DataService.RecordMatch(player: Player, entry: any, reward: any?, modeId: string?)
+	local session = sessions[player.UserId]
+	if not session then
+		return
+	end
+
+	local stats = if modeId == "RankedRace" then session.data.statisticsRanked else session.data.statistics
+	stats.totalMatches += 1
+	if entry.rank == 1 then
+		stats.totalWins += 1
+	end
+	if entry.rank <= 3 then
+		stats.totalPodiums += 1
+	end
+	stats.totalQuestionsAnswered += entry.correctAnswers + entry.incorrectAnswers + entry.unansweredQuestions
+	stats.totalCorrectAnswers += entry.correctAnswers
+	stats.highestStreak = math.max(stats.highestStreak, entry.highestStreak)
+	stats.totalScore += entry.score
+
+	if reward then
+		table.insert(session.data.collection.books, reward)
+	end
+end
+
+function DataService.Save(player: Player)
+	local session = sessions[player.UserId]
+	if not store or not session or not session.canSave then
+		return
+	end
+
+	local key = `player_{player.UserId}`
+	local payload = session.data
+
+	for attempt = 1, RETRIES do
+		local ok, err = pcall(function()
+			store:SetAsync(key, payload)
+		end)
+
+		if ok then
+			return
+		end
+
+		warn(`[DataService] Save attempt {attempt} failed for {player.Name}: {err}`)
+		task.wait(attempt)
+	end
+
+	warn(`[DataService] Giving up saving {player.Name} this session`)
+end
+
+function DataService.Release(player: Player)
+	DataService.Save(player)
+	sessions[player.UserId] = nil
+end
+
+function DataService.SaveAll()
+	for userId in pairs(sessions) do
+		local player = Players:GetPlayerByUserId(userId)
+		if player then
+			DataService.Save(player)
+		end
+	end
+end
+
+Players.PlayerAdded:Connect(function(player)
+	DataService.Load(player)
+end)
+
+Players.PlayerRemoving:Connect(function(player)
+	task.spawn(function()
+		DataService.Release(player)
+	end)
+end)
+
+-- Load players who were already in the server (e.g. Studio play-test order).
+for _, player in ipairs(Players:GetPlayers()) do
+	DataService.Load(player)
+end
+
+return DataService
+]]></ProtectedString>
+				</Properties>
+			</Item>
+			<Item class="ModuleScript" referent="RBX20">
+				<Properties>
+					<string name="Name">LobbyService</string>
+					<bool name="Disabled">false</bool>
+					<ProtectedString name="Source"><![CDATA[--!strict
+--[[
+	LobbyService
+	Lobby, mode selection and ready queue (Lobby & Mode Selection SDD v1.0).
+
+	The server owns everything that matters:
+		* which platform a player is standing on (server-side volume check),
+		* per-mode queue state and ready counts,
+		* countdown start / cancel / acceleration,
+		* queue lock and the roster snapshot handed to MatchService.
+
+	Clients only send RequestReady / RequestUnready intents and render the
+	payloads they receive. They never decide that a queue is ready, full or
+	locked.
+]]
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Workspace = game:GetService("Workspace")
+
+local GameConfig = require(ReplicatedStorage.Shared.GameConfig)
+local ModeConfig = require(ReplicatedStorage.Shared.ModeConfig)
+local Net = require(ReplicatedStorage.Shared.Net)
+
+local MapBuilder = require(script.Parent.Parent.MapBuilder)
+local AnalyticsService = require(script.Parent.AnalyticsService)
+
+local LobbyService = {}
+
+-- ---------------------------------------------------------------------------
+-- Queue states (SDD §8.2)
+-- ---------------------------------------------------------------------------
+
+local QueueState = {
+	WAITING = "WAITING_FOR_PLAYERS",
+	COUNTDOWN = "COUNTDOWN",
+	LOCKED = "LOCKED",
+	DISPATCHING = "DISPATCHING",
+	COOLDOWN = "COOLDOWN",
+	DISABLED = "DISABLED",
+}
+
+-- Player states (SDD §8.1)
+local PlayerState = {
+	LOBBY = "LOBBY",
+	READY = "READY",
+	LOCKED = "LOCKED",
+	DISPATCHING = "DISPATCHING",
+	IN_MATCH = "IN_MATCH",
+}
+
+-- ---------------------------------------------------------------------------
+-- State
+-- ---------------------------------------------------------------------------
+
+local queues: { [string]: any } = {}
+local playerMode: { [number]: string } = {}
+local playerState: { [number]: string } = {}
+local lastPlatform: { [number]: string? } = {}
+local platformExitAt: { [number]: number } = {}
+local lastActionAt: { [number]: number } = {}
+local lastReason: { [number]: string? } = {}
+
+local zones: { [string]: BasePart } = {}
+local signs: { [string]: { [string]: TextLabel } } = {}
+
+local pendingDispatch: any = nil
+local matchRunning = false
+local started = false
+local tickThread: thread? = nil
+local lastSignRefresh = 0
+
+-- ---------------------------------------------------------------------------
+-- Helpers
+-- ---------------------------------------------------------------------------
+
+local function now(): number
+	return Workspace:GetServerTimeNow()
+end
+
+local function send(name: string, player: Player, payload: any)
+	local remote = Net.get(name)
+	if remote then
+		remote:FireClient(player, payload)
+	end
+end
+
+local function broadcast(name: string, payload: any)
+	local remote = Net.get(name)
+	if remote then
+		remote:FireAllClients(payload)
+	end
+end
+
+local function stateOf(player: Player): string
+	return playerState[player.UserId] or PlayerState.LOBBY
+end
+
+local function minPlayersFor(modeId: string): number
+	return ModeConfig.MinPlayersFor(modeId, GameConfig.DevMode, GameConfig.DevMinPlayers)
+end
+
+local function countdownFor(modeId: string, full: boolean): number
+	local mode = ModeConfig.Get(modeId)
+	if GameConfig.DevMode then
+		local value = if full then GameConfig.DevFullQueueCountdown else GameConfig.DevQueueCountdown
+		return math.min(if full then mode.fullQueueCountdown else mode.queueCountdown, value)
+	end
+	return if full then mode.fullQueueCountdown else mode.queueCountdown
+end
+
+local function isOverPlatform(zone: BasePart, position: Vector3): boolean
+	local localPosition = zone.CFrame:PointToObjectSpace(position)
+	local half = zone.Size / 2
+	return localPosition.Y >= -half.Y
+		and math.abs(localPosition.X) <= half.X
+		and math.abs(localPosition.Z) <= half.Z
+end
+
+-- Server-side platform validation. The client never tells us where it stands.
+local function platformOf(player: Player): string?
+	local character = player.Character
+	if not character then
+		return nil
+	end
+
+	local root = character:FindFirstChild("HumanoidRootPart")
+	if not root then
+		root = character.PrimaryPart
+	end
+	if not root or not root:IsA("BasePart") then
+		return nil
+	end
+
+	local position = root.Position
+	for _, modeId in ipairs(ModeConfig.Order) do
+		local zone = zones[modeId]
+		-- Only the horizontal footprint matters. Jumping or flying above a
+		-- platform should not count as leaving it.
+		if zone and zone.Parent and isOverPlatform(zone, position) then
+			return modeId
+		end
+	end
+	return nil
+end
+
+local function queueSnapshot(): any
+	local snapshot = {}
+	for _, modeId in ipairs(ModeConfig.Order) do
+		local queue = queues[modeId]
+		if queue then
+			snapshot[modeId] = {
+				state = queue.state,
+				readyCount = #queue.players,
+				minPlayers = minPlayersFor(modeId),
+				maxPlayers = ModeConfig.Get(modeId).maxPlayers,
+				deadline = queue.deadline,
+			}
+		end
+	end
+	return snapshot
+end
+
+local function broadcastQueues()
+	broadcast("QueueUpdate", {
+		queues = queueSnapshot(),
+		matchRunning = matchRunning,
+	})
+end
+
+-- ---------------------------------------------------------------------------
+-- Panels
+-- ---------------------------------------------------------------------------
+
+local function buttonFor(player: Player, modeId: string?)
+	local userId = player.UserId
+	if not modeId then
+		return "STEP_ON_PLATFORM", false, "Step onto a mode platform to pick a mode"
+	end
+
+	local mode = ModeConfig.Modes[modeId]
+	if not mode or not mode.enabled then
+		return "UNAVAILABLE", false, "This mode is currently unavailable"
+	end
+
+	local queue = queues[modeId]
+	if not queue then
+		return "UNAVAILABLE", false, "This mode is currently unavailable"
+	end
+
+	local active = playerMode[userId]
+	if queue.state == QueueState.LOCKED or queue.state == QueueState.DISPATCHING then
+		if active == modeId then
+			return "STARTING", false, "Roster locked - match is starting"
+		end
+		return "STARTING", false, "Queue locked - match is starting"
+	end
+
+	if active == modeId then
+		return "UNREADY", true, lastReason[userId]
+	end
+
+	if active then
+		local other = ModeConfig.Get(active)
+		return "SWITCH", false, `Unready from {other.shortLabel} first`
+	end
+
+	if queue.state == QueueState.COOLDOWN then
+		return "WAIT", false, "Queue is cooling down after the last match"
+	end
+
+	if #queue.players >= mode.maxPlayers then
+		return "FULL", false, "Queue is full"
+	end
+
+	return "READY", true, lastReason[userId]
+end
+
+local function sendPanel(player: Player)
+	local onPlatform = platformOf(player)
+	local active = playerMode[player.UserId]
+	local panelMode = onPlatform or active
+	local queue = if panelMode then queues[panelMode] else nil
+	local button, canAct, reason = buttonFor(player, panelMode)
+
+	lastPlatform[player.UserId] = onPlatform
+
+	send("ModePanelUpdate", player, {
+		modeId = panelMode,
+		label = if panelMode then ModeConfig.Modes[panelMode].label else "LOBBY",
+		shortLabel = if panelMode then ModeConfig.Modes[panelMode].shortLabel else "",
+		description = if panelMode then ModeConfig.Modes[panelMode].description else "Walk onto a platform to choose a mode.",
+		accent = if panelMode then ModeConfig.Modes[panelMode].accent else Color3.fromRGB(160, 168, 184),
+		onPlatform = onPlatform ~= nil,
+		activeMode = active,
+		ready = active ~= nil and active == panelMode,
+		playerState = stateOf(player),
+		queueState = if queue then queue.state else QueueState.DISABLED,
+		readyCount = if queue then #queue.players else 0,
+		minPlayers = if panelMode then minPlayersFor(panelMode) else 0,
+		maxPlayers = if panelMode then ModeConfig.Modes[panelMode].maxPlayers else 0,
+		deadline = if queue then queue.deadline else 0,
+		button = button,
+		canAct = canAct,
+		reason = reason,
+	})
+end
+
+local function sendState(player: Player)
+	send("LobbyStateUpdate", player, {
+		state = stateOf(player),
+		modeId = playerMode[player.UserId],
+		reason = lastReason[player.UserId],
+	})
+end
+
+local function broadcastPanels()
+	for _, player in ipairs(Players:GetPlayers()) do
+		local state = stateOf(player)
+		if state ~= PlayerState.IN_MATCH and state ~= PlayerState.LOCKED and state ~= PlayerState.DISPATCHING then
+			sendPanel(player)
+		end
+	end
+end
+
+-- ---------------------------------------------------------------------------
+-- Signs
+-- ---------------------------------------------------------------------------
+
+local function statusLabel(modeId: string): (string, Color3)
+	local queue = queues[modeId]
+	if not queue then
+		return "UNAVAILABLE", Color3.fromRGB(160, 168, 184)
+	end
+
+	if queue.state == QueueState.COUNTDOWN then
+		local remaining = math.max(0, math.ceil(queue.deadline - now()))
+		return `STARTING IN {remaining}`, Color3.fromRGB(120, 200, 255)
+	elseif queue.state == QueueState.LOCKED or queue.state == QueueState.DISPATCHING then
+		return "STARTING", Color3.fromRGB(120, 200, 255)
+	elseif queue.state == QueueState.COOLDOWN then
+		return "COOLDOWN", Color3.fromRGB(226, 190, 92)
+	elseif #queue.players >= ModeConfig.Get(modeId).maxPlayers then
+		return "FULL", Color3.fromRGB(255, 108, 108)
+	elseif matchRunning then
+		return "MATCH IN PROGRESS", Color3.fromRGB(226, 190, 92)
+	elseif #queue.players >= minPlayersFor(modeId) then
+		return "QUEUE READY", Color3.fromRGB(86, 220, 140)
+	end
+
+	return "WAITING FOR PLAYERS", Color3.fromRGB(160, 168, 184)
+end
+
+local function refreshSigns()
+	for _, modeId in ipairs(ModeConfig.Order) do
+		local sign = signs[modeId]
+		local queue = queues[modeId]
+		if sign and queue then
+			sign.count.Text = string.format(
+				"%d / %d READY · MIN %d",
+				#queue.players,
+				ModeConfig.Get(modeId).maxPlayers,
+				minPlayersFor(modeId)
+			)
+			local text, color = statusLabel(modeId)
+			sign.status.Text = text
+			sign.status.TextColor3 = color
+		end
+	end
+end
+
+-- ---------------------------------------------------------------------------
+-- Queue engine
+-- ---------------------------------------------------------------------------
+
+local function removeFromQueue(modeId: string, player: Player)
+	local queue = queues[modeId]
+	if not queue then
+		return
+	end
+	for index, queued in ipairs(queue.players) do
+		if queued == player then
+			table.remove(queue.players, index)
+			return
+		end
+	end
+end
+
+local function evaluateQueue(modeId: string)
+	local queue = queues[modeId]
+	if not queue then
+		return
+	end
+	if
+		queue.state == QueueState.LOCKED
+		or queue.state == QueueState.DISPATCHING
+		or queue.state == QueueState.COOLDOWN
+	then
+		return
+	end
+
+	local mode = ModeConfig.Get(modeId)
+	if not mode.enabled then
+		queue.state = QueueState.DISABLED
+		queue.deadline = 0
+		return
+	end
+
+	local count = #queue.players
+	local minPlayers = minPlayersFor(modeId)
+
+	if count < minPlayers then
+		if queue.state == QueueState.COUNTDOWN then
+			AnalyticsService.RecordLobbyEvent("QueueCountdownCancelled", modeId)
+		end
+		queue.state = QueueState.WAITING
+		queue.deadline = 0
+		return
+	end
+
+	-- Only one match may run per server. A queue can still fill up while the
+	-- current match plays, but its countdown does not start yet.
+	if matchRunning then
+		queue.state = QueueState.WAITING
+		queue.deadline = 0
+		return
+	end
+
+	local full = count >= mode.maxPlayers
+	if queue.state ~= QueueState.COUNTDOWN then
+		queue.state = QueueState.COUNTDOWN
+		queue.full = full
+		queue.deadline = now() + countdownFor(modeId, full)
+		AnalyticsService.RecordLobbyEvent("QueueCountdownStarted", modeId)
+	elseif full and not queue.full then
+		queue.full = true
+		local fullDeadline = now() + countdownFor(modeId, true)
+		if queue.deadline > fullDeadline then
+			queue.deadline = fullDeadline
+		end
+	elseif not full and queue.full then
+		-- SDD §7.7: dropping below maximum restarts the normal countdown so
+		-- the behaviour stays consistent and easy to test.
+		queue.full = false
+		queue.deadline = now() + countdownFor(modeId, false)
+	elseif not full and queue.deadline <= 0 then
+		queue.deadline = now() + countdownFor(modeId, false)
+	end
+end
+
+local function lockQueue(modeId: string)
+	local queue = queues[modeId]
+	if not queue then
+		return
+	end
+
+	local mode = ModeConfig.Get(modeId)
+	local roster = {}
+	for _, player in ipairs(queue.players) do
+		if player.Parent and #roster < mode.maxPlayers then
+			table.insert(roster, player)
+		end
+	end
+
+	if #roster < minPlayersFor(modeId) then
+		-- Do not mutate player state before the roster is known to be valid.
+		evaluateQueue(modeId)
+		return
+	end
+
+	for _, player in ipairs(roster) do
+		playerState[player.UserId] = PlayerState.LOCKED
+	end
+
+	queue.state = QueueState.LOCKED
+	queue.deadline = 0
+	queue.lockedRoster = roster
+	queue.state = QueueState.DISPATCHING
+	pendingDispatch = { modeId = modeId, roster = roster }
+
+	AnalyticsService.RecordLobbyEvent("QueueLocked", modeId)
+	AnalyticsService.RecordLobbyEvent("MatchDispatchStarted", modeId)
+
+	broadcastQueues()
+	broadcastPanels()
+	refreshSigns()
+end
+
+-- Removes a player from the queue without a client request (platform exit,
+-- character reset, disconnect).
+local function dropFromQueue(player: Player, reason: string?)
+	platformExitAt[player.UserId] = nil
+	local modeId = playerMode[player.UserId]
+	if not modeId then
+		return
+	end
+
+	local queue = queues[modeId]
+	if queue and (queue.state == QueueState.LOCKED or queue.state == QueueState.DISPATCHING) then
+		return
+	end
+
+	removeFromQueue(modeId, player)
+	playerMode[player.UserId] = nil
+	playerState[player.UserId] = PlayerState.LOBBY
+	lastReason[player.UserId] = reason
+
+	evaluateQueue(modeId)
+	AnalyticsService.RecordLobbyEvent("QueueUnready", modeId)
+	broadcastQueues()
+	broadcastPanels()
+	refreshSigns()
+
+	local current = Players:GetPlayerByUserId(player.UserId)
+	if current then
+		sendPanel(current)
+		sendState(current)
+	end
+end
+
+-- ---------------------------------------------------------------------------
+-- Client requests
+-- ---------------------------------------------------------------------------
+
+local function acceptsRequest(player: Player): boolean
+	if not player.Parent then
+		return false
+	end
+
+	local last = lastActionAt[player.UserId] or 0
+	if os.clock() - last < GameConfig.LobbyActionCooldown then
+		return false
+	end
+	lastActionAt[player.UserId] = os.clock()
+	return true
+end
+
+local function reject(player: Player, modeId: string?, reason: string)
+	lastReason[player.UserId] = reason
+	sendPanel(player)
+	sendState(player)
+end
+
+function LobbyService.HandleReady(player: Player, payload: any)
+	if typeof(payload) ~= "table" then
+		return
+	end
+	if not acceptsRequest(player) then
+		return
+	end
+
+	local modeId = payload.modeId
+	if not ModeConfig.IsValid(modeId) then
+		reject(player, nil, "Unknown mode")
+		return
+	end
+	modeId = ModeConfig.Resolve(modeId) or modeId
+
+	local state = stateOf(player)
+	if state ~= PlayerState.LOBBY then
+		reject(player, modeId, "You are already queued or in a match")
+		return
+	end
+
+	local mode = ModeConfig.Get(modeId)
+	if not mode.enabled then
+		reject(player, modeId, "This mode is unavailable")
+		return
+	end
+
+	-- SDD §7.3.4: server validates the player is actually on the platform.
+	if platformOf(player) ~= modeId then
+		reject(player, modeId, `Stand on the {mode.shortLabel} platform to ready up`)
+		return
+	end
+
+	if playerMode[player.UserId] then
+		reject(player, modeId, "You are already in another queue")
+		return
+	end
+
+	local queue = queues[modeId]
+	if not queue then
+		reject(player, modeId, "This mode is unavailable")
+		return
+	end
+
+	if
+		queue.state == QueueState.LOCKED
+		or queue.state == QueueState.DISPATCHING
+		or queue.state == QueueState.COOLDOWN
+	then
+		reject(player, modeId, "Queue is locked - wait for the next round")
+		return
+	end
+
+	if #queue.players >= mode.maxPlayers then
+		reject(player, modeId, "Queue is full")
+		return
+	end
+
+	table.insert(queue.players, player)
+	playerMode[player.UserId] = modeId
+	playerState[player.UserId] = PlayerState.READY
+	platformExitAt[player.UserId] = nil
+	lastReason[player.UserId] = nil
+
+	evaluateQueue(modeId)
+	AnalyticsService.RecordLobbyEvent("QueueReady", modeId)
+
+	broadcastQueues()
+	broadcastPanels()
+	refreshSigns()
+end
+
+function LobbyService.HandleUnready(player: Player, payload: any)
+	if not acceptsRequest(player) then
+		return
+	end
+
+	local requested = if typeof(payload) == "table" then payload.modeId else nil
+	if type(requested) == "string" then
+		requested = ModeConfig.Resolve(requested) or requested
+	end
+	local modeId = playerMode[player.UserId]
+	if not modeId then
+		reject(player, if ModeConfig.IsValid(requested) then requested else nil, "You are not in a queue")
+		return
+	end
+
+	if requested and requested ~= modeId then
+		reject(player, modeId, "You are queued for a different mode")
+		return
+	end
+
+	local queue = queues[modeId]
+	if queue and (queue.state == QueueState.LOCKED or queue.state == QueueState.DISPATCHING) then
+		reject(player, modeId, "Roster is locked")
+		return
+	end
+
+	dropFromQueue(player, nil)
+end
+
+-- ---------------------------------------------------------------------------
+-- Match hand-off
+-- ---------------------------------------------------------------------------
+
+-- Called by MatchService's cycle: returns one locked roster at a time.
+function LobbyService.TakeDispatch(): (string?, { Player })
+	if pendingDispatch then
+		local dispatch = pendingDispatch
+		pendingDispatch = nil
+		return dispatch.modeId, dispatch.roster
+	end
+	return nil, {}
+end
+
+function LobbyService.ConfirmDispatch(modeId: string, roster: { Player })
+	matchRunning = true
+	for _, player in ipairs(roster) do
+		playerState[player.UserId] = PlayerState.IN_MATCH
+		playerMode[player.UserId] = nil
+		lastPlatform[player.UserId] = nil
+		platformExitAt[player.UserId] = nil
+		if player.Parent then
+			sendState(player)
+		end
+	end
+
+	local queue = queues[modeId]
+	if queue then
+		queue.state = QueueState.DISPATCHING
+	end
+
+	AnalyticsService.RecordLobbyEvent("MatchDispatchSucceeded", modeId)
+	broadcastQueues()
+	refreshSigns()
+end
+
+function LobbyService.FailDispatch(modeId: string, roster: { Player })
+	matchRunning = false
+	pendingDispatch = nil
+
+	for _, player in ipairs(roster) do
+		playerState[player.UserId] = PlayerState.LOBBY
+		playerMode[player.UserId] = nil
+		if player.Parent then
+			sendState(player)
+			sendPanel(player)
+		end
+	end
+
+	local queue = queues[modeId]
+	if queue then
+		table.clear(queue.players)
+		queue.lockedRoster = nil
+		queue.state = if ModeConfig.Get(modeId).enabled then QueueState.WAITING else QueueState.DISABLED
+		queue.deadline = 0
+	end
+
+	-- Other modes were paused while this dispatch was in flight.
+	for _, otherModeId in ipairs(ModeConfig.Order) do
+		if otherModeId ~= modeId then
+			local other = queues[otherModeId]
+			if other and other.state ~= QueueState.DISABLED then
+				evaluateQueue(otherModeId)
+			end
+		end
+	end
+
+	AnalyticsService.RecordLobbyEvent("MatchDispatchFailed", modeId)
+	broadcastQueues()
+	broadcastPanels()
+	refreshSigns()
+end
+
+function LobbyService.OnPlayerEliminated(player: Player)
+	if playerState[player.UserId] ~= PlayerState.IN_MATCH then
+		return
+	end
+
+	-- The player is back in the lobby physically (MatchService teleports them)
+	-- and may queue again while the current match continues.
+	playerState[player.UserId] = PlayerState.LOBBY
+	playerMode[player.UserId] = nil
+	lastPlatform[player.UserId] = nil
+	platformExitAt[player.UserId] = nil
+	lastReason[player.UserId] = "Eliminated - you can queue again from a platform"
+
+	if player.Parent then
+		sendState(player)
+		sendPanel(player)
+	end
+	broadcastQueues()
+	refreshSigns()
+end
+
+function LobbyService.OnMatchEnd(roster: { Player })
+	matchRunning = false
+
+	for _, player in ipairs(roster) do
+		local state = playerState[player.UserId]
+		if state == PlayerState.IN_MATCH or state == PlayerState.LOCKED or state == PlayerState.DISPATCHING then
+			playerState[player.UserId] = PlayerState.LOBBY
+			playerMode[player.UserId] = nil
+		end
+		lastPlatform[player.UserId] = nil
+		platformExitAt[player.UserId] = nil
+		lastReason[player.UserId] = nil
+		if player.Parent then
+			sendPanel(player)
+			sendState(player)
+		end
+	end
+
+	-- Only the dispatched queue is reset. Other modes keep their READY
+	-- players and can start their countdown now that the server is free.
+	for _, modeId in ipairs(ModeConfig.Order) do
+		local queue = queues[modeId]
+		if queue then
+			if queue.state == QueueState.LOCKED or queue.state == QueueState.DISPATCHING then
+				table.clear(queue.players)
+				queue.lockedRoster = nil
+				queue.deadline = 0
+				queue.full = false
+				queue.state = if ModeConfig.Get(modeId).enabled then QueueState.COOLDOWN else QueueState.DISABLED
+				queue.cooldownUntil = now() + GameConfig.QueueCooldown
+			elseif queue.state ~= QueueState.DISABLED then
+				evaluateQueue(modeId)
+			end
+		end
+	end
+
+	broadcastQueues()
+	broadcastPanels()
+	refreshSigns()
+end
+
+function LobbyService.HandlePlayerRemoving(player: Player)
+	if playerMode[player.UserId] then
+		removeFromQueue(playerMode[player.UserId], player)
+		evaluateQueue(playerMode[player.UserId])
+	end
+
+	playerMode[player.UserId] = nil
+	playerState[player.UserId] = nil
+	lastPlatform[player.UserId] = nil
+	platformExitAt[player.UserId] = nil
+	lastActionAt[player.UserId] = nil
+	lastReason[player.UserId] = nil
+
+	broadcastQueues()
+	broadcastPanels()
+	refreshSigns()
+end
+
+-- ---------------------------------------------------------------------------
+-- Reads for MatchService
+-- ---------------------------------------------------------------------------
+
+function LobbyService.GetMinPlayers(modeId: string): number
+	return minPlayersFor(modeId)
+end
+
+function LobbyService.GetQueueState(modeId: string): string?
+	local queue = queues[modeId]
+	return queue and queue.state
+end
+
+function LobbyService.GetReadyCount(modeId: string): number
+	local queue = queues[modeId]
+	return if queue then #queue.players else 0
+end
+
+function LobbyService.GetPlayerMode(player: Player): string?
+	return playerMode[player.UserId]
+end
+
+function LobbyService.IsMatchRunning(): boolean
+	return matchRunning
+end
+
+function LobbyService.SendSnapshot(player: Player)
+	local state = stateOf(player)
+	sendState(player)
+	broadcastQueues()
+	if state ~= PlayerState.IN_MATCH then
+		sendPanel(player)
+	end
+end
+
+-- ---------------------------------------------------------------------------
+-- Tick loop
+-- ---------------------------------------------------------------------------
+
+local function tick()
+	for _, player in ipairs(Players:GetPlayers()) do
+		local state = stateOf(player)
+		if state == PlayerState.LOBBY or state == PlayerState.READY then
+			local onPlatform = platformOf(player)
+			if onPlatform ~= lastPlatform[player.UserId] then
+				sendPanel(player)
+			end
+
+			-- A short exit (such as a movement/physics correction) is tolerated.
+			-- Leaving for the full grace period removes the player before lock.
+			-- The roster is frozen after the lock.
+			local modeId = playerMode[player.UserId]
+			if state == PlayerState.READY and modeId then
+				if onPlatform == modeId then
+					platformExitAt[player.UserId] = nil
+				elseif onPlatform ~= nil then
+					-- Landing on another mode platform is an intentional switch,
+					-- not a brief detection gap, so unready immediately.
+					dropFromQueue(player, "You moved to another platform - removed from the queue")
+				else
+					local exitedAt = platformExitAt[player.UserId]
+					if not exitedAt then
+						platformExitAt[player.UserId] = now()
+					elseif now() - exitedAt >= GameConfig.LobbyPlatformExitGrace then
+						dropFromQueue(player, "You left the platform - removed from the queue")
+					end
+				end
+			else
+				platformExitAt[player.UserId] = nil
+			end
+		end
+	end
+
+	for _, modeId in ipairs(ModeConfig.Order) do
+		local queue = queues[modeId]
+		if queue then
+			if queue.state == QueueState.COUNTDOWN and queue.deadline > 0 and now() >= queue.deadline then
+				lockQueue(modeId)
+			elseif queue.state == QueueState.COOLDOWN and now() >= (queue.cooldownUntil or 0) then
+				queue.state = if ModeConfig.Get(modeId).enabled then QueueState.WAITING else QueueState.DISABLED
+				queue.deadline = 0
+				evaluateQueue(modeId)
+				broadcastQueues()
+			end
+		end
+	end
+
+	if now() - lastSignRefresh >= 1 then
+		lastSignRefresh = now()
+		refreshSigns()
+	end
+end
+
+function LobbyService.Start()
+	if started then
+		return
+	end
+	started = true
+
+	zones = MapBuilder.GetModeZones()
+	signs = MapBuilder.GetModeSigns()
+
+	for _, modeId in ipairs(ModeConfig.Order) do
+		local mode = ModeConfig.Get(modeId)
+		queues[modeId] = {
+			state = if mode.enabled then QueueState.WAITING else QueueState.DISABLED,
+			players = {},
+			deadline = 0,
+			cooldownUntil = 0,
+			full = false,
+		}
+	end
+
+	local function bindPlayer(player: Player)
+		playerState[player.UserId] = PlayerState.LOBBY
+		lastReason[player.UserId] = nil
+
+		player.CharacterAdded:Connect(function()
+			task.wait(0.2)
+			if playerState[player.UserId] == PlayerState.READY then
+				dropFromQueue(player, "Character reset - removed from the queue")
+			end
+			platformExitAt[player.UserId] = nil
+			lastPlatform[player.UserId] = nil
+			if player.Parent then
+				sendPanel(player)
+			end
+		end)
+
+		task.spawn(function()
+			task.wait(0.5)
+			if player.Parent then
+				LobbyService.SendSnapshot(player)
+			end
+		end)
+	end
+
+	for _, player in ipairs(Players:GetPlayers()) do
+		bindPlayer(player)
+	end
+
+	Players.PlayerAdded:Connect(bindPlayer)
+	Players.PlayerRemoving:Connect(LobbyService.HandlePlayerRemoving)
+
+	-- The sign boards only exist after MapBuilder.Build(); refresh once so
+	-- they show 0 / max before the first score change.
+	refreshSigns()
+
+	tickThread = task.spawn(function()
+		while started do
+			local ok, err = pcall(tick)
+			if not ok then
+				warn(`[LobbyService] Tick error: {err}`)
+			end
+			task.wait(GameConfig.QueueTick)
+		end
+	end)
+end
+
+function LobbyService.Stop()
+	started = false
+	if tickThread then
+		task.cancel(tickThread)
+		tickThread = nil
+	end
+end
+
+return LobbyService
+]]></ProtectedString>
+				</Properties>
+			</Item>
+			<Item class="ModuleScript" referent="RBX21">
+				<Properties>
+					<string name="Name">MatchService</string>
+					<bool name="Disabled">false</bool>
+					<ProtectedString name="Source"><![CDATA[--!strict
+--[[
+	MatchService
+	Match lifecycle, state machine, round progression, question evaluation and
+	match-end handling (SDD §2, §5, §7, §9).
+
+	All gameplay decisions happen here on the server. Clients only send
+	SubmitAnswer payloads and receive presentation data.
+]]
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Workspace = game:GetService("Workspace")
+
+local GameConfig = require(ReplicatedStorage.Shared.GameConfig)
+local RoundConfig = require(ReplicatedStorage.Shared.RoundConfig)
+local ModeConfig = require(ReplicatedStorage.Shared.ModeConfig)
+local Net = require(ReplicatedStorage.Shared.Net)
+
+local QuestionService = require(script.Parent.QuestionService)
+local PlayerStateService = require(script.Parent.PlayerStateService)
+local ScoringService = require(script.Parent.ScoringService)
+local DamageService = require(script.Parent.DamageService)
+local RankingService = require(script.Parent.RankingService)
+local RewardService = require(script.Parent.RewardService)
+local DataService = require(script.Parent.DataService)
+local AnalyticsService = require(script.Parent.AnalyticsService)
+local MapBuilder = require(script.Parent.Parent.MapBuilder)
+local LobbyService = require(script.Parent.LobbyService)
+
+-- Defaults keep result handling safe if an older config copy is running.
+local RESULTS_DURATION = GameConfig.ResultsDuration or 5
+local RESULTS_SLIDE_DURATION = GameConfig.ResultsSlideDuration or 0.45
+local RESULTS_RETURN_BUFFER = GameConfig.ResultsReturnBuffer or 0.25
+
+local State = PlayerStateService
+
+local MatchService = {}
+
+-- ---------------------------------------------------------------------------
+-- State
+-- ---------------------------------------------------------------------------
+
+local TRANSITIONS: { [string]: { [string]: boolean } } = {
+	WAITING = { STARTING = true },
+	STARTING = { ROUND_INTRO = true },
+	ROUND_INTRO = { QUESTION_START = true, MATCH_END = true },
+	QUESTION_START = { QUESTION_ACTIVE = true },
+	QUESTION_ACTIVE = { QUESTION_EVALUATION = true },
+	QUESTION_EVALUATION = { ELIMINATION = true },
+	ELIMINATION = { ROUND_INTRO = true, QUESTION_START = true, MATCH_END = true },
+	MATCH_END = { RESULTS = true },
+	RESULTS = { RETURN_TO_LOBBY = true },
+	RETURN_TO_LOBBY = { WAITING = true },
+}
+
+local state = "WAITING"
+local participants: { Player } = {}
+local activeMode = ModeConfig.Default
+local initialParticipantCount = 0
+local matchId = ""
+local matchStartedAt = 0
+local activeRound = 0
+local roundQuestionTotal = 0
+local currentQuestionNumber = 0
+local currentDeadline = 0
+local currentDuration = 0
+local resultsDeadline = 0
+
+local arenaSpawnIndex: { [number]: number } = {}
+local publishedQuestions: { [number]: any } = {}
+local lastResults: { [number]: any } = {}
+local lastSubmitAt: { [number]: number } = {}
+
+-- Lobby / mode selection is owned by ServerScriptService.Server.Lobby.
+-- MatchService only runs a match for a roster that was already locked by the
+-- queue engine (Lobby & Mode Selection SDD v1.0 §11).
+
+local running = false
+local matchThread: thread? = nil
+
+-- ---------------------------------------------------------------------------
+-- Helpers
+-- ---------------------------------------------------------------------------
+
+local function now(): number
+	return Workspace:GetServerTimeNow()
+end
+
+local function send(name: string, target: Player, payload: any)
+	local remote = Net.get(name)
+	if remote then
+		remote:FireClient(target, payload)
+	end
+end
+
+local function broadcast(name: string, payload: any)
+	local remote = Net.get(name)
+	if remote then
+		remote:FireAllClients(payload)
+	end
+end
+
+local function matchPayload()
+	local playerCount = #participants
+	if state == "WAITING" then
+		playerCount = #Players:GetPlayers()
+	end
+
+	return {
+		state = state,
+		matchId = matchId,
+		mode = activeMode,
+		modeLabel = ModeConfig.Get(activeMode).label,
+		round = activeRound,
+		questionNumber = currentQuestionNumber,
+		roundQuestionTotal = roundQuestionTotal,
+		deadline = currentDeadline,
+		duration = currentDuration,
+		resultsDeadline = resultsDeadline,
+		playerCount = playerCount,
+		minPlayers = LobbyService.GetMinPlayers(activeMode),
+	}
+end
+
+local function setState(nextState: string): boolean
+	if nextState ~= state then
+		local allowed = TRANSITIONS[state]
+		if not allowed or not allowed[nextState] then
+			warn(`[MatchService] Rejected transition {state} -> {nextState}`)
+			return false
+		end
+	end
+
+	state = nextState
+	broadcast("MatchUpdate", matchPayload())
+	return true
+end
+
+-- Emergency escape hatch: keeps the match loop from ever getting stuck if an
+-- unexpected state combination is reached.
+local function forceState(nextState: string)
+	warn(`[MatchService] Forcing state {state} -> {nextState}`)
+	state = nextState
+	broadcast("MatchUpdate", matchPayload())
+end
+
+function MatchService.GetState(): string
+	return state
+end
+
+function MatchService.IsParticipant(player: Player): boolean
+	for _, participant in ipairs(participants) do
+		if participant == player then
+			return true
+		end
+	end
+	return false
+end
+
+function MatchService.GetParticipantCount(): number
+	return #participants
+end
+
+-- ---------------------------------------------------------------------------
+-- Placement helpers
+-- ---------------------------------------------------------------------------
+local function waitForCharacter(player: Player, timeout: number): Model?
+	local deadline = os.clock() + timeout
+	while os.clock() < deadline do
+		local character = player.Character
+		if character and character.PrimaryPart then
+			return character
+		end
+		task.wait(0.1)
+	end
+	return player.Character
+end
+
+local function lobbyCFrame(): CFrame?
+	local lobby = MapBuilder.GetLobbySpawn()
+	if not lobby then
+		return nil
+	end
+	return lobby.CFrame * CFrame.new(0, 4, 0)
+end
+
+local function arenaCFrame(player: Player): CFrame?
+	local spawns = MapBuilder.GetArenaSpawns()
+	if #spawns == 0 then
+		return lobbyCFrame()
+	end
+	local index = arenaSpawnIndex[player.UserId] or 1
+	local pad = spawns[((index - 1) % #spawns) + 1]
+	return pad.CFrame * CFrame.new(0, 4, 0)
+end
+
+local function teleport(player: Player, cframe: CFrame?)
+	if not cframe then
+		return
+	end
+	local character = waitForCharacter(player, 5)
+	if character then
+		character:PivotTo(cframe)
+	end
+end
+
+function MatchService.TeleportToLobby(player: Player)
+	teleport(player, lobbyCFrame())
+end
+
+-- Called when a character spawns (join, respawn) to keep the player in the
+-- right place for the current match state.
+function MatchService.PlaceCharacter(player: Player)
+	local playerState = State.Get(player.UserId)
+	if playerState and playerState.status == "ALIVE" and MatchService.IsParticipant(player) then
+		teleport(player, arenaCFrame(player))
+	else
+		teleport(player, lobbyCFrame())
+	end
+end
+
+local function aliveParticipants(): { Player }
+	local alive = {}
+	for _, player in ipairs(participants) do
+		local playerState = State.Get(player.UserId)
+		if player and player.Parent and playerState and playerState.status == "ALIVE" then
+			table.insert(alive, player)
+		end
+	end
+	return alive
+end
+
+local function sessionExpired(): boolean
+	return now() - matchStartedAt >= GameConfig.SessionDuration
+end
+
+local function shouldEndMatch(): boolean
+	local alive = State.AliveCount()
+
+	if alive <= 0 then
+		return true
+	end
+
+	-- Mode-specific podium: casual/ranked stop at 3 survivors, battle royale
+	-- only stops when a single player is left.
+	local podiumSize = ModeConfig.Get(activeMode).podiumSize or GameConfig.PodiumSize
+	if initialParticipantCount > podiumSize and alive <= podiumSize then
+		return true
+	end
+
+	return sessionExpired()
+end
+
+-- ---------------------------------------------------------------------------
+-- Match preparation
+-- ---------------------------------------------------------------------------
+
+-- Prepares a roster that was already locked by LobbyService. The lobby/queue
+-- layer owns minimum players and the roster snapshot; this function validates
+-- the roster once more before the arena loads.
+local function prepareMatch(modeId: string, roster: { Player }): boolean
+	local mode = ModeConfig.Get(modeId)
+	activeMode = mode.id
+	participants = {}
+
+	for _, player in ipairs(roster) do
+		if player.Parent and #participants < mode.maxPlayers then
+			table.insert(participants, player)
+		end
+	end
+
+	if #participants < LobbyService.GetMinPlayers(modeId) then
+		return false
+	end
+
+	initialParticipantCount = #participants
+	matchId = string.format("%s-%04d", os.date("%Y%m%d%H%M%S"), math.random(0, 9999))
+	matchStartedAt = now()
+	activeRound = 0
+	roundQuestionTotal = 0
+	currentQuestionNumber = 0
+	currentDeadline = 0
+	currentDuration = 0
+
+	State.Clear()
+	QuestionService.ResetAll()
+	table.clear(arenaSpawnIndex)
+	table.clear(publishedQuestions)
+	table.clear(lastResults)
+	table.clear(lastSubmitAt)
+
+	for index, player in ipairs(participants) do
+		arenaSpawnIndex[player.UserId] = index
+		State.Create(player)
+		State.MarkSurvivalStart(player.UserId, matchStartedAt)
+	end
+
+	return true
+end
+
+-- ---------------------------------------------------------------------------
+-- Question loop
+-- ---------------------------------------------------------------------------
+
+local function waitForAnswers(eligible: { Player }, deadline: number)
+	while now() < deadline do
+		local allAnswered = true
+		for _, player in ipairs(eligible) do
+			if not QuestionService.HasAnswered(player.UserId) then
+				allAnswered = false
+				break
+			end
+		end
+
+		if allAnswered then
+			break
+		end
+
+		task.wait(GameConfig.AnswerTick)
+	end
+
+	-- Small grace window for answers already in flight when the deadline
+	-- expired. Submissions after the deadline are still rejected by the
+	-- authoritative check in HandleSubmit.
+	task.wait(GameConfig.AnswerGrace)
+end
+
+local function evaluateQuestion(eligible: { Player }): boolean
+	local eliminatedAny = false
+	local evaluatedAt = now()
+
+	for _, player in ipairs(eligible) do
+		local playerState = State.Get(player.UserId)
+		local result = QuestionService.Collect(player.UserId)
+
+		if playerState and result and player.Parent then
+			if result.isCorrect then
+				local earned, multiplier, healEligible = ScoringService.ApplyCorrect(playerState)
+				local healed = false
+
+				if healEligible and ModeConfig.Get(activeMode).allowRecovery then
+					State.Heal(player.UserId)
+					healed = true
+				end
+
+				send("AnswerFeedback", player, {
+					isCorrect = true,
+					earnedPoints = earned,
+					totalScore = playerState.score,
+					streak = playerState.streak,
+					multiplier = multiplier,
+					health = playerState.health,
+					healed = healed,
+					correctAnswer = result.correctAnswer,
+					explanation = result.explanation,
+				})
+			else
+				ScoringService.ApplyMiss(playerState, result.timedOut)
+
+				local damage = DamageService.Apply(player.UserId, result.timedOut and "TIMEOUT" or "INCORRECT_ANSWER")
+				local reason = result.timedOut and "TIMEOUT" or "INCORRECT_ANSWER"
+
+				broadcast("SniperEvent", {
+					player = player,
+					damage = damage.damage,
+					eliminated = damage.eliminated,
+					reason = reason,
+				})
+
+				send("AnswerFeedback", player, {
+					isCorrect = false,
+					earnedPoints = 0,
+					totalScore = playerState.score,
+					streak = 0,
+					multiplier = ScoringService.Multiplier(0),
+					health = damage.remainingHealth,
+					timedOut = result.timedOut,
+					correctAnswer = result.correctAnswer,
+					explanation = result.explanation,
+				})
+
+				if damage.eliminated then
+					State.Eliminate(player.UserId, evaluatedAt)
+					eliminatedAny = true
+
+					broadcast("EliminationEvent", {
+						playerUserId = player.UserId,
+						name = playerState.displayName,
+						remainingHealth = 0,
+						reason = reason,
+					})
+
+					-- Keep the final eliminated player with the results screen.
+					-- Earlier eliminations still return to the lobby immediately.
+					if not shouldEndMatch() then
+						task.spawn(MatchService.TeleportToLobby, player)
+						task.spawn(LobbyService.OnPlayerEliminated, player)
+					end
+				end
+			end
+
+			AnalyticsService.RecordAnswer(result.questionId, result.isCorrect, result.timedOut)
+			State.Publish(player.UserId)
+			QuestionService.EndQuestion(player.UserId)
+		end
+	end
+
+	table.clear(publishedQuestions)
+	return eliminatedAny
+end
+
+local function runQuestions(): number
+	local roundsReached = 0
+
+	for roundIndex, roundDefinition in ipairs(RoundConfig) do
+		activeRound = roundIndex
+		roundQuestionTotal = roundDefinition.questions
+		roundsReached = roundIndex
+
+		-- Show a single title card at the start of each round, not before
+		-- every question within that round.
+		setState("ROUND_INTRO")
+		task.wait(GameConfig.RoundIntroDuration or 2)
+
+		for questionNumber = 1, roundDefinition.questions do
+			if shouldEndMatch() then
+				return roundsReached
+			end
+
+			local remainingSession = GameConfig.SessionDuration - (now() - matchStartedAt)
+			if remainingSession <= 0.5 then
+				return roundsReached
+			end
+
+			currentQuestionNumber = questionNumber
+			local duration = math.min(roundDefinition.secondsPerQuestion, remainingSession)
+			local deadline = now() + duration
+			currentDeadline = deadline
+			currentDuration = duration
+
+			local eligible = aliveParticipants()
+			if #eligible == 0 then
+				return roundsReached
+			end
+
+			setState("QUESTION_START")
+
+			for _, player in ipairs(eligible) do
+				local playerState = State.Get(player.UserId)
+				if playerState then
+					playerState.hasAnswered = false
+					playerState.currentQuestionId = nil
+				end
+
+				local question = QuestionService.BeginQuestion(player.UserId, roundDefinition)
+				if question then
+					if playerState then
+						playerState.currentQuestionId = question.id
+					end
+
+					publishedQuestions[player.UserId] = {
+						questionId = question.id,
+						statement = question.statement,
+						category = question.category,
+						duration = duration,
+						deadline = deadline,
+						round = roundIndex,
+						questionNumber = questionNumber,
+						roundQuestionTotal = roundDefinition.questions,
+					}
+				end
+			end
+
+			-- QUESTION_ACTIVE also broadcasts the authoritative deadline.
+			setState("QUESTION_ACTIVE")
+
+			for _, player in ipairs(eligible) do
+				local payload = publishedQuestions[player.UserId]
+				if payload then
+					send("QuestionUpdate", player, payload)
+				end
+			end
+
+			waitForAnswers(eligible, deadline)
+			setState("QUESTION_EVALUATION")
+
+			local eliminated = evaluateQuestion(eligible)
+			setState("ELIMINATION")
+
+			if eliminated then
+				-- Give the sniper/elimination presentation a brief beat.
+				task.wait(0.9)
+			end
+
+			currentDeadline = 0
+
+			if shouldEndMatch() then
+				return roundsReached
+			end
+		end
+
+		activeRound = roundIndex
+	end
+
+	return roundsReached
+end
+
+-- ---------------------------------------------------------------------------
+-- Results
+-- ---------------------------------------------------------------------------
+
+local function finishMatch(roundsReached: number)
+	if not setState("MATCH_END") then
+		forceState("MATCH_END")
+	end
+
+	local finishedAt = now()
+	local duration = math.max(0, finishedAt - matchStartedAt)
+
+	local entries = {}
+	local totalCorrect = 0
+	local totalAnswered = 0
+	local eliminations = 0
+
+	for _, player in ipairs(participants) do
+		local playerState = State.Get(player.UserId)
+		if playerState then
+			State.FreezeSurvival(player.UserId, finishedAt)
+
+			if playerState.status == "ELIMINATED" then
+				eliminations += 1
+			end
+
+			totalCorrect += playerState.correctAnswers
+			totalAnswered += playerState.correctAnswers + playerState.incorrectAnswers + playerState.unansweredQuestions
+
+			table.insert(entries, {
+				userId = playerState.userId,
+				displayName = playerState.displayName,
+				score = playerState.score,
+				highestStreak = playerState.highestStreak,
+				status = playerState.status,
+				survivalTime = playerState.survivalTime,
+				correctAnswers = playerState.correctAnswers,
+				incorrectAnswers = playerState.incorrectAnswers,
+				unansweredQuestions = playerState.unansweredQuestions,
+				health = playerState.health,
+			})
+		end
+	end
+
+	local ranked = RankingService.Rank(entries)
+
+	-- Compute rewards once, then publish an ordered ranking table.
+	for _, entry in ipairs(ranked) do
+		entry.reward = RewardService.AwardFor(entry, #ranked)
+		local player = State.GetPlayer(entry.userId)
+		if player then
+			DataService.RecordMatch(player, entry, entry.reward, activeMode)
+		end
+	end
+
+	local rankings = {}
+	for _, entry in ipairs(ranked) do
+		table.insert(rankings, {
+			rank = entry.rank,
+			userId = entry.userId,
+			name = entry.displayName,
+			score = entry.score,
+			highestStreak = entry.highestStreak,
+			status = entry.status,
+			survivalTime = entry.survivalTime,
+			correctAnswers = entry.correctAnswers,
+			incorrectAnswers = entry.incorrectAnswers,
+			unansweredQuestions = entry.unansweredQuestions,
+			reward = entry.reward,
+		})
+	end
+
+	resultsDeadline = now() + RESULTS_DURATION
+	if not setState("RESULTS") then
+		forceState("RESULTS")
+	end
+
+	for _, entry in ipairs(ranked) do
+		local player = State.GetPlayer(entry.userId)
+		if player then
+			local payload = {
+				matchId = matchId,
+				mode = activeMode,
+				modeLabel = ModeConfig.Get(activeMode).label,
+				roundsReached = roundsReached,
+				duration = duration,
+				rankings = rankings,
+				yourRank = entry.rank,
+				reward = entry.reward,
+				stats = DataService.GetStatistics(player, activeMode),
+				resultsDeadline = resultsDeadline,
+				resultsExitDuration = RESULTS_SLIDE_DURATION,
+			}
+
+			lastResults[player.UserId] = payload
+			send("ResultsUpdate", player, payload)
+			task.spawn(DataService.Save, player)
+		end
+	end
+
+	AnalyticsService.RecordMatch({
+		matchId = matchId,
+		mode = activeMode,
+		playerCount = #ranked,
+		duration = duration,
+		roundsReached = roundsReached,
+		eliminations = eliminations,
+		averageAccuracy = if totalAnswered > 0 then totalCorrect / totalAnswered else 0,
+	})
+
+	local remainingCountdown = math.max(0, resultsDeadline - now())
+	task.wait(remainingCountdown + RESULTS_SLIDE_DURATION + RESULTS_RETURN_BUFFER)
+	if not setState("RETURN_TO_LOBBY") then
+		forceState("RETURN_TO_LOBBY")
+	end
+
+	for _, player in ipairs(participants) do
+		task.spawn(MatchService.TeleportToLobby, player)
+	end
+
+	task.wait(1)
+
+	participants = {}
+	initialParticipantCount = 0
+	activeRound = 0
+	currentQuestionNumber = 0
+	roundQuestionTotal = 0
+	currentDeadline = 0
+	currentDuration = 0
+	resultsDeadline = 0
+	State.Clear()
+	QuestionService.ResetAll()
+	if not setState("WAITING") then
+		forceState("WAITING")
+	end
+end
+
+-- ---------------------------------------------------------------------------
+-- Match entry point
+-- ---------------------------------------------------------------------------
+
+local resetToWaiting: () -> ()
+
+--[[
+	Runs one match for a roster locked by QueueService. This call blocks until
+	the match has fully finished and everyone is back in the lobby, so the
+	dispatch layer can serialise matches. It is the ONLY way a match starts;
+	the lobby never bypasses the queue.
+
+	Returns (ok, reason).
+]]
+function MatchService.RunMatch(modeId: string, roster: { Player }): (boolean, string?)
+	if running then
+		return false, "MATCH_ALREADY_RUNNING"
+	end
+	if state ~= "WAITING" then
+		forceState("WAITING")
+	end
+	if not prepareMatch(modeId, roster) then
+		return false, "EMPTY_ROSTER"
+	end
+
+	running = true
+
+	local ok, err = pcall(function()
+		if not setState("STARTING") then
+			forceState("STARTING")
+		end
+
+		-- Players who stayed in the lobby (or joined late) must not see the
+		-- quiz HUD. A snapshot marks them as spectators.
+		for _, player in ipairs(Players:GetPlayers()) do
+			if not MatchService.IsParticipant(player) then
+				MatchService.SendSnapshot(player)
+			end
+		end
+
+		for index, player in ipairs(participants) do
+			arenaSpawnIndex[player.UserId] = index
+			task.spawn(teleport, player, arenaCFrame(player))
+		end
+
+		task.wait(GameConfig.StartingDuration)
+
+		local roundsReached = runQuestions()
+		finishMatch(roundsReached)
+	end)
+
+	running = false
+	if matchThread then
+		task.cancel(matchThread)
+		matchThread = nil
+	end
+
+	if not ok then
+		warn(`[MatchService] Match run failed: {err}`)
+		pcall(resetToWaiting)
+		return false, tostring(err)
+	end
+	return true, nil
+end
+
+-- Emergency recovery used only if a match run throws, so the server can
+-- never get stuck in a half-finished state.
+resetToWaiting = function()
+	participants = {}
+	initialParticipantCount = 0
+	activeRound = 0
+	roundQuestionTotal = 0
+	currentQuestionNumber = 0
+	currentDeadline = 0
+	currentDuration = 0
+	resultsDeadline = 0
+	State.Clear()
+	QuestionService.ResetAll()
+	table.clear(arenaSpawnIndex)
+	table.clear(publishedQuestions)
+	table.clear(lastResults)
+	table.clear(lastSubmitAt)
+
+	state = "WAITING"
+	broadcast("MatchUpdate", matchPayload())
+
+	for _, player in ipairs(Players:GetPlayers()) do
+		task.spawn(MatchService.TeleportToLobby, player)
+	end
+end
+
+-- Gives existing players their first snapshot. Queue/lobby lifecycle is
+-- owned by LobbyService.
+function MatchService.Init()
+	task.spawn(function()
+		task.wait(0.5)
+		for _, player in ipairs(Players:GetPlayers()) do
+			MatchService.SendSnapshot(player)
+			MatchService.PlaceCharacter(player)
+		end
+	end)
+end
+
+-- Serialises one locked roster at a time: LobbyService (queue engine) hands
+-- over a roster, MatchService runs it to completion, then the queue is
+-- released. Runs forever while the server is alive.
+local dispatchRunning = false
+
+function startDispatchLoop()
+	if dispatchRunning then
+		return
+	end
+	dispatchRunning = true
+
+	task.spawn(function()
+		while dispatchRunning do
+			local modeId, roster = LobbyService.TakeDispatch()
+			if modeId and #roster > 0 then
+				LobbyService.ConfirmDispatch(modeId, roster)
+				local ok = MatchService.RunMatch(modeId, roster)
+				if ok then
+					LobbyService.OnMatchEnd(roster)
+				else
+					LobbyService.FailDispatch(modeId, roster)
+				end
+			end
+			task.wait(0.2)
+		end
+	end)
+end
+
+function MatchService.Start()
+	MatchService.Init()
+	startDispatchLoop()
+end
+
+function MatchService.IsRunning(): boolean
+	return running
+end
+
+function MatchService.Stop()
+	running = false
+	dispatchRunning = false
+	if matchThread then
+		task.cancel(matchThread)
+		matchThread = nil
+	end
+end
+
+-- ---------------------------------------------------------------------------
+-- Client messages
+-- ---------------------------------------------------------------------------
+
+function MatchService.SendSnapshot(player: Player)
+	local payload = matchPayload()
+	-- Outside a match everyone belongs in the lobby, so a snapshot there must
+	-- not mark the player as a spectator. During a match the flag is exact.
+	local inMatch = state ~= "WAITING" and state ~= "RETURN_TO_LOBBY"
+	payload.participating = (not inMatch) or MatchService.IsParticipant(player)
+	payload.snapshot = true
+	send("MatchUpdate", player, payload)
+
+	local playerState = State.Get(player.UserId)
+	if playerState then
+		send("PlayerStateUpdate", player, State.Snapshot(playerState))
+	end
+
+	if state == "QUESTION_ACTIVE" then
+		local question = publishedQuestions[player.UserId]
+		if question and not QuestionService.HasAnswered(player.UserId) then
+			send("QuestionUpdate", player, question)
+		end
+	end
+
+	if state == "RESULTS" or state == "MATCH_END" then
+		local results = lastResults[player.UserId]
+		if results then
+			send("ResultsUpdate", player, results)
+		end
+	end
+end
+
+--[[
+	Authoritative answer handler. Everything is validated again here:
+	types, payload shape, participant, alive status, match state, deadline,
+	duplicate submissions and request rate.
+]]
+function MatchService.HandleSubmit(player: Player, payload: any)
+	if typeof(payload) ~= "table" then
+		return
+	end
+
+	local questionId = payload.questionId
+	local answer = payload.answer
+
+	if typeof(questionId) ~= "string" or #questionId == 0 or #questionId > 64 then
+		return
+	end
+
+	if typeof(answer) ~= "boolean" then
+		return
+	end
+
+	if state ~= "QUESTION_ACTIVE" then
+		return
+	end
+
+	if not MatchService.IsParticipant(player) then
+		return
+	end
+
+	local playerState = State.Get(player.UserId)
+	if not playerState or playerState.status ~= "ALIVE" then
+		return
+	end
+
+	if currentDeadline <= 0 or now() > currentDeadline then
+		return
+	end
+
+	local lastSubmit = lastSubmitAt[player.UserId]
+	if lastSubmit and os.clock() - lastSubmit < GameConfig.AnswerCooldown then
+		return
+	end
+	lastSubmitAt[player.UserId] = os.clock()
+
+	local ok = QuestionService.Submit(player.UserId, questionId, answer)
+	if ok and playerState then
+		playerState.hasAnswered = true
+	end
+end
+
+-- ---------------------------------------------------------------------------
+-- Player lifecycle
+-- ---------------------------------------------------------------------------
+
+Players.PlayerAdded:Connect(function(player)
+	task.spawn(function()
+		task.wait(0.5)
+		MatchService.SendSnapshot(player)
+		MatchService.PlaceCharacter(player)
+	end)
+end)
+
+Players.PlayerRemoving:Connect(function(player)
+	State.Remove(player.UserId)
+	arenaSpawnIndex[player.UserId] = nil
+	publishedQuestions[player.UserId] = nil
+	lastResults[player.UserId] = nil
+	lastSubmitAt[player.UserId] = nil
+
+	for index, participant in ipairs(participants) do
+		if participant == player then
+			table.remove(participants, index)
+			break
+		end
+	end
+end)
+
+return MatchService
+]]></ProtectedString>
+				</Properties>
+			</Item>
+			<Item class="ModuleScript" referent="RBX22">
+				<Properties>
+					<string name="Name">PlayerStateService</string>
+					<bool name="Disabled">false</bool>
+					<ProtectedString name="Source"><![CDATA[--!strict
+--[[
+	PlayerStateService
+	Owns per-match player state (SDD §8.3 / §11.1) and publishes sanitized
+	state snapshots to the owning client.
+]]
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local GameConfig = require(ReplicatedStorage.Shared.GameConfig)
+local Net = require(ReplicatedStorage.Shared.Net)
+local ScoringService = require(script.Parent.ScoringService)
+
+local PlayerStateService = {}
+
+local states: { [number]: any } = {}
+local playerRefs: { [number]: Player } = {}
+
+local function newState(player: Player)
+	local userId = player.UserId
+	local displayName = player.DisplayName
+
+	return {
+		userId = userId,
+		displayName = displayName,
+		health = GameConfig.InitialHealth,
+		score = 0,
+		streak = 0,
+		highestStreak = 0,
+		correctAnswers = 0,
+		incorrectAnswers = 0,
+		unansweredQuestions = 0,
+		status = "ALIVE",
+		survivalTime = 0,
+		currentQuestionId = nil,
+		hasAnswered = false,
+		recovered = false,
+		survivalStartedAt = 0,
+	}
+end
+
+function PlayerStateService.Create(player: Player)
+	states[player.UserId] = newState(player)
+	playerRefs[player.UserId] = player
+	return states[player.UserId]
+end
+
+function PlayerStateService.Get(userId: number)
+	return states[userId]
+end
+
+function PlayerStateService.GetPlayer(userId: number): Player?
+	local player = playerRefs[userId]
+	if player and player.Parent then
+		return player
+	end
+	return nil
+end
+
+function PlayerStateService.Remove(userId: number)
+	states[userId] = nil
+	playerRefs[userId] = nil
+end
+
+function PlayerStateService.Clear()
+	table.clear(states)
+	table.clear(playerRefs)
+end
+
+function PlayerStateService.All(): { any }
+	local list = {}
+	for _, state in pairs(states) do
+		table.insert(list, state)
+	end
+	return list
+end
+
+function PlayerStateService.AliveCount(): number
+	local count = 0
+	for _, state in pairs(states) do
+		if state.status == "ALIVE" then
+			count += 1
+		end
+	end
+	return count
+end
+
+function PlayerStateService.MarkSurvivalStart(userId: number, serverNow: number)
+	local state = states[userId]
+	if state then
+		state.survivalStartedAt = serverNow
+	end
+end
+
+function PlayerStateService.FreezeSurvival(userId: number, serverNow: number)
+	local state = states[userId]
+	if state and state.status == "ALIVE" then
+		state.survivalTime = math.max(0, serverNow - state.survivalStartedAt)
+	end
+end
+
+function PlayerStateService.Eliminate(userId: number, serverNow: number)
+	local state = states[userId]
+	if not state then
+		return
+	end
+	state.status = "ELIMINATED"
+	state.health = 0
+	state.survivalTime = math.max(0, serverNow - state.survivalStartedAt)
+end
+
+function PlayerStateService.Heal(userId: number): number
+	local state = states[userId]
+	if not state then
+		return 0
+	end
+	state.health = math.min(GameConfig.MaxHealth, state.health + 1)
+	state.recovered = true
+	return state.health
+end
+
+-- ---------------------------------------------------------------------------
+-- Networking
+-- ---------------------------------------------------------------------------
+
+function PlayerStateService.Snapshot(state): any
+	return {
+		health = state.health,
+		maxHealth = GameConfig.MaxHealth,
+		score = state.score,
+		streak = state.streak,
+		multiplier = ScoringService.Multiplier(state.streak),
+		status = state.status,
+	}
+end
+
+function PlayerStateService.Publish(userId: number)
+	local state = states[userId]
+	local player = PlayerStateService.GetPlayer(userId)
+	if not state or not player then
+		return
+	end
+
+	local remote = Net.get("PlayerStateUpdate")
+	if remote then
+		remote:FireClient(player, PlayerStateService.Snapshot(state))
+	end
+end
+
+function PlayerStateService.PublishAll()
+	for userId in pairs(states) do
+		PlayerStateService.Publish(userId)
+	end
+end
+
+-- Allow reconnection within a match: when a player rejoins they get a fresh
+-- character. Re-register the player reference and republish the state.
+function PlayerStateService.Reattach(player: Player)
+	local state = states[player.UserId]
+	if state then
+		playerRefs[player.UserId] = player
+		state.displayName = player.DisplayName
+		PlayerStateService.Publish(player.UserId)
+	end
+end
+
+return PlayerStateService
+]]></ProtectedString>
+				</Properties>
+			</Item>
+			<Item class="ModuleScript" referent="RBX23">
+				<Properties>
+					<string name="Name">QuestionService</string>
+					<bool name="Disabled">false</bool>
+					<ProtectedString name="Source"><![CDATA[--!strict
+--[[
+	QuestionService
+	Per-player question assignment, answer validation and per-player history
+	(SDD §2.3 / §3.3 / §3.4).
+
+	Fairness rules implemented here:
+	- every player gets the same number of questions from the round loop
+	- selection is constrained by the round's difficulty distribution
+	- questions do not repeat inside a match unless the bank is exhausted
+	- true/false answers are balanced per player over the match
+
+	The answer key never leaves this module until evaluation is complete.
+]]
+
+local QuestionBank = require(script.Parent.Parent.Data.QuestionBank)
+
+local QuestionService = {}
+
+type Assignment = {
+	question: any,
+	submitted: boolean?,
+	givenAnswer: boolean?,
+	submittedAt: number?,
+}
+
+local assignments: { [number]: Assignment } = {}
+local histories: { [number]: { used: { [string]: boolean }, trueCount: number, falseCount: number } } = {}
+
+local function historyFor(userId: number)
+	local history = histories[userId]
+	if not history then
+		history = {
+			used = {},
+			trueCount = 0,
+			falseCount = 0,
+		}
+		histories[userId] = history
+	end
+	return history
+end
+
+local function pickDifficulty(weights: { [number]: number }): number?
+	local total = 0
+	for _, weight in pairs(weights) do
+		total += weight
+	end
+	if total <= 0 then
+		return nil
+	end
+
+	local roll = math.random() * total
+	local lastDifficulty: number? = nil
+	for difficulty, weight in pairs(weights) do
+		lastDifficulty = difficulty
+		roll -= weight
+		if roll <= 0 then
+			return difficulty
+		end
+	end
+	return lastDifficulty
+end
+
+local function candidates(weights: { [number]: number }, used: { [string]: boolean }): { any }
+	local pool = {}
+	for _, question in ipairs(QuestionBank) do
+		if question.enabled and not used[question.id] and (weights[question.difficulty] or 0) > 0 then
+			table.insert(pool, question)
+		end
+	end
+	return pool
+end
+
+-- Prefer the answer that has appeared less often for this player.
+local function applyAnswerBalance(pool: { any }, history: any): { any }
+	local hasTrue = false
+	local hasFalse = false
+	for _, question in ipairs(pool) do
+		if question.answer then
+			hasTrue = true
+		else
+			hasFalse = true
+		end
+	end
+
+	local preferred: boolean? = nil
+	if history.trueCount > history.falseCount and hasFalse then
+		preferred = false
+	elseif history.falseCount > history.trueCount and hasTrue then
+		preferred = true
+	end
+
+	if preferred == nil then
+		return pool
+	end
+
+	local filtered = {}
+	for _, question in ipairs(pool) do
+		if question.answer == preferred then
+			table.insert(filtered, question)
+		end
+	end
+	return filtered
+end
+
+--[[
+	Assigns a question to a player for the current round.
+	Returns nil when the bank has no enabled questions at all.
+]]
+function QuestionService.BeginQuestion(userId: number, roundDefinition: any)
+	local history = historyFor(userId)
+
+	local difficulty = pickDifficulty(roundDefinition.weights)
+	local pool: { any } = {}
+	if difficulty then
+		pool = candidates({ [difficulty] = 1 }, history.used)
+	end
+
+	if #pool == 0 then
+		pool = candidates(roundDefinition.weights, history.used)
+	end
+
+	if #pool == 0 then
+		-- Bank exhausted for this player: allow a controlled repeat.
+		history.used = {}
+		pool = candidates(roundDefinition.weights, history.used)
+	end
+
+	if #pool == 0 then
+		pool = candidates({ [1] = 1, [2] = 1, [3] = 1 }, history.used)
+	end
+
+	if #pool == 0 then
+		warn("[QuestionService] No enabled questions available")
+		return nil
+	end
+
+	pool = applyAnswerBalance(pool, history)
+	local question = pool[math.random(1, #pool)]
+
+	history.used[question.id] = true
+	if question.answer then
+		history.trueCount += 1
+	else
+		history.falseCount += 1
+	end
+
+	assignments[userId] = {
+		question = question,
+		submitted = nil,
+		submittedAt = nil,
+	}
+
+	return question
+end
+
+--[[
+	Validates and records a submission. Rejects duplicates, mismatched
+	question ids and malformed payloads. Deadline and match-state checks are
+	performed by MatchService before this call.
+]]
+function QuestionService.Submit(userId: number, questionId: string, answer: boolean): (boolean, string?)
+	local assignment = assignments[userId]
+	if not assignment then
+		return false, "NO_ACTIVE_QUESTION"
+	end
+
+	if assignment.submitted then
+		return false, "ALREADY_ANSWERED"
+	end
+
+	if assignment.question.id ~= questionId then
+		return false, "QUESTION_MISMATCH"
+	end
+
+	assignment.submitted = true
+	assignment.givenAnswer = answer
+	assignment.submittedAt = os.clock()
+	return true, nil
+end
+
+function QuestionService.HasAnswered(userId: number): boolean
+	local assignment = assignments[userId]
+	return assignment ~= nil and assignment.submitted == true
+end
+
+function QuestionService.Collect(userId: number)
+	local assignment = assignments[userId]
+	if not assignment then
+		return nil
+	end
+
+	return {
+		questionId = assignment.question.id,
+		correctAnswer = assignment.question.answer,
+		explanation = assignment.question.explanation,
+		answered = assignment.submitted == true,
+		isCorrect = assignment.submitted == true and assignment.givenAnswer == assignment.question.answer,
+		timedOut = assignment.submitted ~= true,
+	}
+end
+
+function QuestionService.EndQuestion(userId: number)
+	assignments[userId] = nil
+end
+
+function QuestionService.ClearAssignments()
+	table.clear(assignments)
+end
+
+function QuestionService.ResetPlayer(userId: number)
+	assignments[userId] = nil
+	histories[userId] = nil
+end
+
+function QuestionService.ResetAll()
+	table.clear(assignments)
+	table.clear(histories)
+end
+
+return QuestionService
+]]></ProtectedString>
+				</Properties>
+			</Item>
+			<Item class="ModuleScript" referent="RBX24">
+				<Properties>
+					<string name="Name">RagdollService</string>
+					<bool name="Disabled">false</bool>
+					<ProtectedString name="Source"><![CDATA[--!strict
+--[[
+	RagdollService
+	Server-authoritative, reversible ragdoll handling for both legacy Motor6D
+	rigs and the newer AnimationConstraint-based avatar joints.
+]]
+
+local RagdollService = {}
+
+type Snapshot = {
+	humanoid: Humanoid,
+	walkSpeed: number,
+	jumpPower: number,
+	jumpHeight: number,
+	useJumpPower: boolean,
+	autoRotate: boolean,
+	platformStand: boolean,
+	gettingUpEnabled: boolean,
+	ragdollStateEnabled: boolean,
+	joints: { [Instance]: boolean },
+	collisions: { [BasePart]: boolean },
+	created: { Instance },
+}
+
+local snapshots: { [Model]: Snapshot } = setmetatable({}, { __mode = "k" }) :: any
+
+local function isBodyPart(part: BasePart, character: Model): boolean
+	local ancestor = part.Parent
+	while ancestor and ancestor ~= character do
+		if ancestor:IsA("Accessory") or ancestor:IsA("Tool") then
+			return false
+		end
+		ancestor = ancestor.Parent
+	end
+	return ancestor == character
+end
+
+local function createSocket(
+	character: Model,
+	snapshot: Snapshot,
+	joint: Instance,
+	part0: BasePart,
+	part1: BasePart,
+	attachment0: Attachment,
+	attachment1: Attachment
+)
+	local socket = Instance.new("BallSocketConstraint")
+	socket.Name = "RagdollConstraint_" .. joint.Name
+	socket.Attachment0 = attachment0
+	socket.Attachment1 = attachment1
+	socket.LimitsEnabled = true
+	socket.UpperAngle = 55
+	socket.TwistLimitsEnabled = true
+	socket.TwistLowerAngle = -45
+	socket.TwistUpperAngle = 45
+	socket.Parent = character
+	table.insert(snapshot.created, socket)
+
+	local noCollision = Instance.new("NoCollisionConstraint")
+	noCollision.Name = "RagdollNoCollision_" .. joint.Name
+	noCollision.Part0 = part0
+	noCollision.Part1 = part1
+	noCollision.Parent = character
+	table.insert(snapshot.created, noCollision)
+end
+
+local function addJoint(
+	character: Model,
+	snapshot: Snapshot,
+	joint: Instance,
+	part0: BasePart?,
+	part1: BasePart?,
+	attachment0: Attachment?,
+	attachment1: Attachment?
+)
+	if not part0 or not part1 or not attachment0 or not attachment1 then
+		return
+	end
+	if not isBodyPart(part0, character) or not isBodyPart(part1, character) then
+		return
+	end
+
+	local enabled = (joint :: any).Enabled
+	snapshot.joints[joint] = enabled
+	createSocket(character, snapshot, joint, part0, part1, attachment0, attachment1)
+	local mutableJoint = joint :: any
+	mutableJoint.Enabled = false
+end
+
+local function addMotor6D(character: Model, snapshot: Snapshot, joint: Motor6D)
+	local part0 = joint.Part0
+	local part1 = joint.Part1
+	if not part0 or not part1 then
+		return
+	end
+
+	local attachment0 = Instance.new("Attachment")
+	attachment0.Name = "RagdollAttachment0_" .. joint.Name
+	attachment0.CFrame = joint.C0
+	attachment0.Parent = part0
+	table.insert(snapshot.created, attachment0)
+
+	local attachment1 = Instance.new("Attachment")
+	attachment1.Name = "RagdollAttachment1_" .. joint.Name
+	attachment1.CFrame = joint.C1
+	attachment1.Parent = part1
+	table.insert(snapshot.created, attachment1)
+
+	addJoint(character, snapshot, joint, part0, part1, attachment0, attachment1)
+end
+
+local function addAnimationConstraint(character: Model, snapshot: Snapshot, joint: Instance)
+	local animationJoint = joint :: any
+	local attachment0 = animationJoint.Attachment0 :: Attachment?
+	local attachment1 = animationJoint.Attachment1 :: Attachment?
+	local part0 = if attachment0 then attachment0.Parent else nil
+	local part1 = if attachment1 then attachment1.Parent else nil
+
+	if part0 and part0:IsA("BasePart") and part1 and part1:IsA("BasePart") then
+		addJoint(
+			character,
+			snapshot,
+			joint,
+			part0,
+			part1,
+			attachment0,
+			attachment1
+		)
+	end
+end
+
+function RagdollService.Ragdoll(character: Model?)
+	if not character or snapshots[character] then
+		return
+	end
+
+	local humanoid = character:FindFirstChildOfClass("Humanoid")
+	if not humanoid then
+		return
+	end
+
+	local snapshot: Snapshot = {
+		humanoid = humanoid,
+		walkSpeed = humanoid.WalkSpeed,
+		jumpPower = humanoid.JumpPower,
+		jumpHeight = humanoid.JumpHeight,
+		useJumpPower = humanoid.UseJumpPower,
+		autoRotate = humanoid.AutoRotate,
+		platformStand = humanoid.PlatformStand,
+		gettingUpEnabled = humanoid:GetStateEnabled(Enum.HumanoidStateType.GettingUp),
+		ragdollStateEnabled = humanoid:GetStateEnabled(Enum.HumanoidStateType.Ragdoll),
+		joints = {},
+		collisions = {},
+		created = {},
+	}
+	snapshots[character] = snapshot
+
+	for _, descendant in ipairs(character:GetDescendants()) do
+		if descendant:IsA("Motor6D") then
+			addMotor6D(character, snapshot, descendant)
+		elseif descendant:IsA("AnimationConstraint") then
+			addAnimationConstraint(character, snapshot, descendant)
+		end
+	end
+
+	for _, descendant in ipairs(character:GetDescendants()) do
+		if descendant:IsA("BasePart") and isBodyPart(descendant, character) then
+			snapshot.collisions[descendant] = descendant.CanCollide
+			-- Keep the body supported by the map while preventing the invisible
+			-- root part from snagging on geometry.
+			descendant.CanCollide = descendant.Name ~= "HumanoidRootPart"
+			if not descendant.Anchored then
+				pcall(function()
+					descendant:SetNetworkOwner(nil)
+				end)
+			end
+		end
+	end
+
+	humanoid.WalkSpeed = 0
+	humanoid.JumpPower = 0
+	humanoid.JumpHeight = 0
+	humanoid.AutoRotate = false
+	humanoid.PlatformStand = true
+	humanoid:SetStateEnabled(Enum.HumanoidStateType.GettingUp, false)
+	humanoid:SetStateEnabled(Enum.HumanoidStateType.Ragdoll, true)
+	pcall(function()
+		humanoid:ChangeState(Enum.HumanoidStateType.Ragdoll)
+	end)
+end
+
+function RagdollService.Recover(character: Model?)
+	if not character then
+		return
+	end
+
+	local snapshot = snapshots[character]
+	if not snapshot then
+		return
+	end
+	snapshots[character] = nil
+
+	for index = #snapshot.created, 1, -1 do
+		local instance = snapshot.created[index]
+		if instance.Parent then
+			instance:Destroy()
+		end
+	end
+
+	for joint, wasEnabled in pairs(snapshot.joints) do
+		if joint.Parent then
+			local mutableJoint = joint :: any
+			mutableJoint.Enabled = wasEnabled
+		end
+	end
+
+	for part, canCollide in pairs(snapshot.collisions) do
+		if part.Parent then
+			part.CanCollide = canCollide
+		end
+	end
+
+	local humanoid = snapshot.humanoid
+	if humanoid.Parent then
+		humanoid:SetStateEnabled(Enum.HumanoidStateType.Ragdoll, snapshot.ragdollStateEnabled)
+		humanoid:SetStateEnabled(Enum.HumanoidStateType.GettingUp, snapshot.gettingUpEnabled)
+		humanoid.PlatformStand = snapshot.platformStand
+		humanoid.WalkSpeed = snapshot.walkSpeed
+		humanoid.JumpPower = snapshot.jumpPower
+		humanoid.JumpHeight = snapshot.jumpHeight
+		humanoid.UseJumpPower = snapshot.useJumpPower
+		humanoid.AutoRotate = snapshot.autoRotate
+	end
+
+	for part in pairs(snapshot.collisions) do
+		if part.Parent and not part.Anchored then
+			pcall(function()
+				part:SetNetworkOwnershipAuto()
+			end)
+		end
+	end
+
+	if humanoid.Parent and snapshot.gettingUpEnabled and not snapshot.platformStand then
+		pcall(function()
+			humanoid:ChangeState(Enum.HumanoidStateType.GettingUp)
+		end)
+	end
+end
+
+return RagdollService
+]]></ProtectedString>
+				</Properties>
+			</Item>
+			<Item class="ModuleScript" referent="RBX25">
+				<Properties>
+					<string name="Name">RankingService</string>
+					<bool name="Disabled">false</bool>
+					<ProtectedString name="Source"><![CDATA[--!strict
+--[[
+	RankingService
+	Sorts finalized results using the SDD §6.1 priority:
+		1. ALIVE above ELIMINATED
+		2. higher total score
+		3. higher maximum streak
+		4. longer survival time
+	A final name check keeps ordering deterministic for identical entries.
+]]
+
+local RankingService = {}
+
+export type RankingEntry = {
+	userId: number,
+	displayName: string,
+	score: number,
+	highestStreak: number,
+	status: string,
+	survivalTime: number,
+	correctAnswers: number,
+	incorrectAnswers: number,
+	unansweredQuestions: number,
+	health: number,
+	reward: any?,
+	rank: number?,
+}
+
+function RankingService.Rank(entries: { RankingEntry }): { RankingEntry }
+	local sorted = table.clone(entries)
+
+	table.sort(sorted, function(a: RankingEntry, b: RankingEntry)
+		local aAlive = a.status == "ALIVE"
+		local bAlive = b.status == "ALIVE"
+		if aAlive ~= bAlive then
+			return aAlive
+		end
+
+		if a.score ~= b.score then
+			return a.score > b.score
+		end
+
+		if a.highestStreak ~= b.highestStreak then
+			return a.highestStreak > b.highestStreak
+		end
+
+		if a.survivalTime ~= b.survivalTime then
+			return a.survivalTime > b.survivalTime
+		end
+
+		return a.displayName < b.displayName
+	end)
+
+	for index, entry in ipairs(sorted) do
+		entry.rank = index
+	end
+
+	return sorted
+end
+
+return RankingService
+]]></ProtectedString>
+				</Properties>
+			</Item>
+			<Item class="ModuleScript" referent="RBX26">
+				<Properties>
+					<string name="Name">RewardService</string>
+					<bool name="Disabled">false</bool>
+					<ProtectedString name="Source"><![CDATA[--!strict
+--[[
+	RewardService
+	Server-side MVP Book reward calculation (SDD §12.3).
+
+	Every player who finishes a completed match receives a Book. Rarity is
+	weighted by placement and score. Exact drop tables are still listed as an
+	open design decision in the SDD; the values below are the MVP defaults.
+]]
+
+local Books = require(script.Parent.Parent.Data.Books)
+
+local RewardService = {}
+
+local function pick(rarity: string)
+	local pool = Books[rarity] or Books.COMMON
+	return pool[math.random(1, #pool)]
+end
+
+local function clone(book)
+	return {
+		id = book.id,
+		name = book.name,
+		rarity = book.rarity,
+		description = book.description,
+		acquiredAt = os.time(),
+	}
+end
+
+--[[
+	entry:      ranking entry with `rank` already assigned
+	totalPlayers: number of participants
+]]
+function RewardService.AwardFor(entry: any, totalPlayers: number)
+	local roll = math.random()
+
+	if entry.rank == 1 then
+		if roll <= 0.25 then
+			return clone(pick("LEGENDARY"))
+		end
+		return clone(pick("EPIC"))
+	end
+
+	if entry.rank <= math.min(3, totalPlayers) then
+		if roll <= 0.25 then
+			return clone(pick("EPIC"))
+		end
+		return clone(pick("RARE"))
+	end
+
+	if entry.score >= 100 and roll <= 0.35 then
+		return clone(pick("RARE"))
+	end
+
+	return clone(pick("COMMON"))
+end
+
+return RewardService
+]]></ProtectedString>
+				</Properties>
+			</Item>
+			<Item class="ModuleScript" referent="RBX27">
+				<Properties>
+					<string name="Name">ScoringService</string>
+					<bool name="Disabled">false</bool>
+					<ProtectedString name="Source"><![CDATA[--!strict
+--[[
+	ScoringService
+	Pure scoring rules: base points, streak tiers, streak reset and the health
+	recovery condition (SDD §4).
+
+	It mutates the running score/streak fields of the player state, but health
+	is applied by the caller through PlayerStateService so damage and healing
+	stay in one place.
+]]
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local GameConfig = require(ReplicatedStorage.Shared.GameConfig)
+
+local ScoringService = {}
+
+function ScoringService.Multiplier(streak: number): number
+	for _, tier in ipairs(GameConfig.StreakTiers) do
+		if streak >= tier.min then
+			return tier.multiplier
+		end
+	end
+	return 1.0
+end
+
+function ScoringService.PointsFor(streak: number): number
+	return math.floor(GameConfig.BaseScore * ScoringService.Multiplier(streak) + 0.5)
+end
+
+--[[
+	Applies a correct answer.
+
+	Returns:
+		earnedPoints  - points awarded for this question
+		multiplier    - multiplier used for this question
+		healEligible  - true when the recovery rule is triggered
+]]
+function ScoringService.ApplyCorrect(state: any): (number, number, boolean)
+	state.streak += 1
+	state.correctAnswers += 1
+	state.highestStreak = math.max(state.highestStreak, state.streak)
+
+	local multiplier = ScoringService.Multiplier(state.streak)
+	local earned = ScoringService.PointsFor(state.streak)
+	state.score += earned
+
+	local healEligible = state.health == 1
+		and state.streak > 0
+		and state.streak % GameConfig.RecoveryStreak == 0
+		and (GameConfig.AllowRepeatRecovery or not state.recovered)
+
+	return earned, multiplier, healEligible
+end
+
+--[[
+	Applies an incorrect answer or a timeout: resets the streak and records
+	the miss. Damage is applied separately by DamageService.
+]]
+function ScoringService.ApplyMiss(state: any, timedOut: boolean)
+	state.streak = 0
+	if timedOut then
+		state.unansweredQuestions += 1
+	else
+		state.incorrectAnswers += 1
+	end
+end
+
+return ScoringService
+]]></ProtectedString>
+				</Properties>
+			</Item>
+		</Item>
+		<Item class="Script" referent="RBX28">
+			<Properties>
+				<string name="Name">Main</string>
+				<bool name="Disabled">false</bool>
+				<ProtectedString name="Source"><![CDATA[--!strict
+--[[
+	Main
+	Server bootstrap: networking, map, lobby queue, match dispatch and the
+	authoritative answer handler.
+
+	Startup order matters:
+	1. create RemoteEvents
+	2. build the map (including mode platforms) before queue detection starts
+	3. require services
+	4. start the lobby queue engine
+	5. start match snapshots and the dispatch loop
+	6. connect the authoritative answer handler
+
+	Lobby & mode selection is authoritative in LobbyService; MatchService only
+	runs a roster that the queue has already locked.
+]]
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Net = require(ReplicatedStorage.Shared.Net)
+
+Net.setup()
+
+local MapBuilder = require(script.Parent.MapBuilder)
+MapBuilder.Build()
+
+local LobbyService = require(script.Parent.Services.LobbyService)
+local MatchService = require(script.Parent.Services.MatchService)
+local DataService = require(script.Parent.Services.DataService)
+
+-- ---------------------------------------------------------------------------
+-- Client intents
+-- ---------------------------------------------------------------------------
+
+local readyRemote = Net.get("RequestReady")
+if readyRemote then
+	readyRemote.OnServerEvent:Connect(function(player, payload)
+		LobbyService.HandleReady(player, payload)
+	end)
+else
+	warn("[Main] RequestReady remote is unavailable; players cannot ready up")
+end
+
+local unreadyRemote = Net.get("RequestUnready")
+if unreadyRemote then
+	unreadyRemote.OnServerEvent:Connect(function(player, payload)
+		LobbyService.HandleUnready(player, payload)
+	end)
+else
+	warn("[Main] RequestUnready remote is unavailable")
+end
+
+local submitRemote = Net.get("SubmitAnswer")
+if submitRemote then
+	submitRemote.OnServerEvent:Connect(function(player, payload)
+		MatchService.HandleSubmit(player, payload)
+	end)
+else
+	warn("[Main] SubmitAnswer remote is unavailable; players cannot answer")
+end
+
+-- ---------------------------------------------------------------------------
+-- Character placement
+-- ---------------------------------------------------------------------------
+
+local function bindCharacter(player: Player)
+	player.CharacterAdded:Connect(function()
+		task.wait(0.2)
+		MatchService.PlaceCharacter(player)
+	end)
+
+	if player.Character then
+		task.spawn(MatchService.PlaceCharacter, player)
+	end
+end
+
+Players.PlayerAdded:Connect(bindCharacter)
+for _, player in ipairs(Players:GetPlayers()) do
+	bindCharacter(player)
+end
+
+-- ---------------------------------------------------------------------------
+-- Shutdown
+-- ---------------------------------------------------------------------------
+
+game:BindToClose(function()
+	DataService.SaveAll()
+	task.wait(2)
+end)
+
+-- ---------------------------------------------------------------------------
+-- Start
+-- ---------------------------------------------------------------------------
+
+-- The lobby queue needs the mode platforms built first, so it starts after
+-- MapBuilder.Build() above.
+LobbyService.Start()
+
+MatchService.Start()
+
+local GameConfig = require(ReplicatedStorage.Shared.GameConfig)
+print(string.format(
+	"[TrueOrFalse] Server ready (v%s). Mode: %s",
+	GameConfig.Version,
+	if GameConfig.DevMode then "dev (minimum 1 player per mode)" else "live"
+))
+]]></ProtectedString>
+			</Properties>
+		</Item>
+		<Item class="ModuleScript" referent="RBX29">
+			<Properties>
+				<string name="Name">MapBuilder</string>
+				<bool name="Disabled">false</bool>
+				<ProtectedString name="Source"><![CDATA[--!strict
+--[[
+	MapBuilder
+	Procedurally builds the lobby, the battle-ground island arena and the
+	central sniper tower (SDD §5.1 / §8.2 / §13).
+
+	Gameplay code finds interactable geometry through CollectionService tags,
+	never through hard-coded asset names, so themes can be swapped.
+
+	Tags:
+		LobbySpawn   - where players wait before a match
+		ArenaSpawn   - individual arena spawn positions
+		SniperTower  - tower structure root
+		SniperBarrel - the part the client aims/fires from for visual effects
+]]
+
+local CollectionService = game:GetService("CollectionService")
+local Lighting = game:GetService("Lighting")
+local Workspace = game:GetService("Workspace")
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local ThemeConfig = require(ReplicatedStorage.Shared.ThemeConfig)
+local ModeConfig = require(ReplicatedStorage.Shared.ModeConfig)
+
+local MapBuilder = {}
+
+local LOBBY_POSITION = Vector3.new(0, 0, 340)
+local ARENA_RADIUS = 72
+local SPAWN_COUNT = 20
+local SPAWN_RADIUS = 58
+
+local mapFolder: Folder? = nil
+local lobbySpawn: BasePart? = nil
+local arenaSpawns: { BasePart } = {}
+local sniperBarrel: BasePart? = nil
+local modeZones: { [string]: BasePart } = {}
+local modeSigns: { [string]: { [string]: TextLabel } } = {}
+
+local function tag(instance: Instance, tagName: string)
+	CollectionService:AddTag(instance, tagName)
+end
+
+local function makePart(props: { [string]: any }, parent: Instance): Part
+	local part = Instance.new("Part")
+	part.Anchored = true
+	part.CanCollide = true
+	part.TopSurface = Enum.SurfaceType.Smooth
+	part.BottomSurface = Enum.SurfaceType.Smooth
+	for key, value in pairs(props) do
+		(part :: any)[key] = value
+	end
+	part.Parent = parent
+	return part
+end
+
+local function label(parent: Instance, name: string, text: string, font: Enum.Font, textSize: number, color: Color3): TextLabel
+	local instance = Instance.new("TextLabel")
+	instance.Name = name
+	instance.BackgroundTransparency = 1
+	instance.Font = font
+	instance.Text = text
+	instance.TextColor3 = color
+	instance.TextSize = textSize
+	instance.TextXAlignment = Enum.TextXAlignment.Center
+	instance.TextYAlignment = Enum.TextYAlignment.Center
+	instance.Parent = parent
+	return instance
+end
+
+-- ---------------------------------------------------------------------------
+-- Lighting
+-- ---------------------------------------------------------------------------
+
+function MapBuilder.SetupLighting()
+	Lighting.Ambient = Color3.fromRGB(90, 92, 100)
+	Lighting.OutdoorAmbient = Color3.fromRGB(120, 124, 134)
+	Lighting.Brightness = 2.4
+	Lighting.ClockTime = 14.5
+	Lighting.GeographicLatitude = 8
+	Lighting.EnvironmentDiffuseScale = 0.4
+	Lighting.EnvironmentSpecularScale = 0.6
+
+	if not Lighting:FindFirstChildOfClass("Atmosphere") then
+		local atmosphere = Instance.new("Atmosphere")
+		atmosphere.Density = 0.32
+		atmosphere.Offset = 0.15
+		atmosphere.Color = Color3.fromRGB(199, 206, 214)
+		atmosphere.Decay = Color3.fromRGB(106, 112, 125)
+		atmosphere.Glare = 0.15
+		atmosphere.Haze = 1.6
+		atmosphere.Parent = Lighting
+	end
+
+	-- Keep the skybox faces at their built-in defaults (rbxasset://sky/*.tex).
+	-- The old rbxassetid://1011290..1011295 IDs are no longer sky textures, so
+	-- assigning them logs "Asset type does not match requested type" and leaves
+	-- the sky unfinished.
+	if not Lighting:FindFirstChildOfClass("Sky") then
+		local sky = Instance.new("Sky")
+		sky.StarCount = 0
+		sky.Parent = Lighting
+	end
+end
+
+-- ---------------------------------------------------------------------------
+-- Lobby
+-- ---------------------------------------------------------------------------
+
+local function buildSign(parent: Instance)
+	local sign = makePart({
+		Name = "Sign",
+		Size = Vector3.new(40, 12, 1.5),
+		CFrame = CFrame.new(LOBBY_POSITION + Vector3.new(0, 16, -42)),
+		Color = Color3.fromRGB(28, 30, 38),
+		Material = Enum.Material.SmoothPlastic,
+		CanCollide = false,
+	}, parent)
+
+	local surface = Instance.new("SurfaceGui")
+	surface.Face = Enum.NormalId.Back
+	surface.CanvasSize = Vector2.new(800, 240)
+	surface.Parent = sign
+
+	local label = Instance.new("TextLabel")
+	label.Size = UDim2.fromScale(1, 1)
+	label.BackgroundTransparency = 1
+	label.Font = Enum.Font.GothamBlack
+	label.Text = "TRUE OR FALSE"
+	label.TextColor3 = Color3.fromRGB(255, 255, 255)
+	label.TextScaled = true
+	label.Parent = surface
+
+	local padding = Instance.new("UIPadding")
+	padding.PaddingLeft = UDim.new(0.06, 0)
+	padding.PaddingRight = UDim.new(0.06, 0)
+	padding.PaddingTop = UDim.new(0.2, 0)
+	padding.PaddingBottom = UDim.new(0.2, 0)
+	padding.Parent = label
+
+	local stroke = Instance.new("UIStroke")
+	stroke.Thickness = 2
+	stroke.Color = ThemeConfig.Current().accentColor
+	stroke.Parent = label
+end
+
+local buildModePlatforms
+
+local function buildLobby(parent: Instance)
+	local folder = Instance.new("Folder")
+	folder.Name = "Lobby"
+	folder.Parent = parent
+	local theme = ThemeConfig.Current()
+
+	local floor = makePart({
+		Name = "LobbyFloor",
+		Size = Vector3.new(96, 2, 96),
+		CFrame = CFrame.new(LOBBY_POSITION - Vector3.new(0, 1, 0)),
+		Color = theme.floorColor,
+		Material = Enum.Material.Pebble,
+	}, folder)
+	floor.CanCollide = true
+
+	local spawnLocation = Instance.new("SpawnLocation")
+	spawnLocation.Name = "LobbySpawnLocation"
+	spawnLocation.Size = Vector3.new(16, 1, 16)
+	spawnLocation.CFrame = CFrame.new(LOBBY_POSITION + Vector3.new(0, 0.5, 6))
+	spawnLocation.Anchored = true
+	spawnLocation.CanCollide = true
+	spawnLocation.Transparency = 1
+	spawnLocation.Neutral = true
+	spawnLocation.Duration = 0
+	spawnLocation.Parent = folder
+	lobbySpawn = spawnLocation
+	tag(spawnLocation, "LobbySpawn")
+
+	-- Railing around the lobby keeps players from walking off the edge.
+	for _, offset in ipairs({
+		Vector3.new(0, 3, 47),
+		Vector3.new(0, 3, -47),
+		Vector3.new(-47, 3, 0),
+		Vector3.new(47, 3, 0),
+	}) do
+		makePart({
+			Name = "LobbyRail",
+			Size = Vector3.new(94, 6, 2),
+			CFrame = CFrame.new(LOBBY_POSITION + offset)
+				* CFrame.Angles(0, offset.X ~= 0 and math.rad(90) or 0, 0),
+			Color = theme.accentColor,
+			Material = Enum.Material.Granite,
+			CanCollide = true,
+		}, folder)
+	end
+
+	for i = 1, 4 do
+		local x = (i - 2.5) * 16
+		local pillar = makePart({
+			Name = "Pillar",
+			Size = Vector3.new(3, 18, 3),
+			CFrame = CFrame.new(LOBBY_POSITION + Vector3.new(x, 9, -44)),
+			Color = theme.accentColor,
+			Material = Enum.Material.Marble,
+		}, folder)
+
+		local light = Instance.new("PointLight")
+		light.Brightness = 1.2
+		light.Range = 18
+		light.Color = Color3.fromRGB(255, 236, 200)
+		light.Parent = pillar
+	end
+
+	buildSign(folder)
+	buildModePlatforms(folder)
+end
+
+-- ---------------------------------------------------------------------------
+-- Mode platforms (Lobby SDD §4)
+-- ---------------------------------------------------------------------------
+
+local function buildModeSign(pad: BasePart, mode): { [string]: TextLabel }
+	local board = makePart({
+		Name = `Sign_{mode.id}`,
+		Size = Vector3.new(15, 8, 0.6),
+		CFrame = pad.CFrame * CFrame.new(0, 8.4, -0.2),
+		Color = Color3.fromRGB(24, 27, 34),
+		Material = Enum.Material.SmoothPlastic,
+		CanCollide = false,
+		Transparency = 0.05,
+	}, pad.Parent)
+
+	local billboard = Instance.new("BillboardGui")
+	billboard.Name = "Info"
+	billboard.Adornee = board
+	billboard.Size = UDim2.new(0, 300, 0, 118)
+	billboard.StudsOffsetWorldSpace = Vector3.new(0, 4.6, 0)
+	billboard.MaxDistance = 140
+	billboard.AlwaysOnTop = false
+	billboard.Parent = board
+
+	local surface = Instance.new("Frame")
+	surface.Size = UDim2.fromScale(1, 1)
+	surface.BackgroundColor3 = Color3.fromRGB(18, 20, 27)
+	surface.BackgroundTransparency = 0.15
+	surface.BorderSizePixel = 0
+	surface.Parent = billboard
+
+	local corner4 = Instance.new("UICorner")
+	corner4.CornerRadius = UDim.new(0, 10)
+	corner4.Parent = surface
+
+	local outline = Instance.new("UIStroke")
+	outline.Color = mode.accent
+	outline.Thickness = 1.5
+	outline.Parent = surface
+
+	local title = label(surface, "Title", mode.label, Enum.Font.GothamBlack, 21, mode.accent)
+	title.Size = UDim2.new(1, -16, 0, 26)
+	title.Position = UDim2.new(0, 8, 0, 8)
+	title.TextScaled = true
+
+	local tagline = label(surface, "Tagline", mode.tagline, Enum.Font.Gotham, 12, Color3.fromRGB(190, 196, 208))
+	tagline.Size = UDim2.new(1, -16, 0, 18)
+	tagline.Position = UDim2.new(0, 8, 0, 34)
+	tagline.TextScaled = true
+
+	local count = label(surface, "Count", "0 / 0 READY", Enum.Font.GothamBold, 17, Color3.fromRGB(255, 255, 255))
+	count.Size = UDim2.new(1, -16, 0, 26)
+	count.Position = UDim2.new(0, 8, 0, 56)
+	count.TextScaled = true
+
+	local status = label(surface, "Status", "WAITING FOR PLAYERS", Enum.Font.GothamBold, 13, Color3.fromRGB(160, 168, 184))
+	status.Size = UDim2.new(1, -16, 0, 20)
+	status.Position = UDim2.new(0, 8, 0, 84)
+	status.TextScaled = true
+
+	return { title = title, tagline = tagline, count = count, status = status }
+end
+
+function buildModePlatforms(parent: Instance)
+	local folder = Instance.new("Folder")
+	folder.Name = "ModePlatforms"
+	folder.Parent = parent
+
+	for _, modeId in ipairs(ModeConfig.Order) do
+		local mode = ModeConfig.Modes[modeId]
+		local position = mode.platform.position
+		local size = mode.platform.size
+
+		local pad = makePart({
+			Name = `Pad_{mode.id}`,
+			Size = size,
+			CFrame = CFrame.new(position + Vector3.new(0, size.Y / 2, 0)),
+			Color = mode.accent,
+			Material = Enum.Material.Neon,
+			Transparency = 0.15,
+		}, folder)
+		pad:SetAttribute("ModeId", mode.id)
+		tag(pad, "ModePad")
+
+		local glow = Instance.new("PointLight")
+		glow.Brightness = 1.4
+		glow.Range = 26
+		glow.Color = mode.accent
+		glow.Parent = pad
+
+		-- Server-authoritative build volume. Invisible and non-collidable; the
+		-- server checks the character's position against it.
+		local zone = makePart({
+			Name = `Zone_{mode.id}`,
+			Size = Vector3.new(size.X, 14, size.Z),
+			CFrame = CFrame.new(position + Vector3.new(0, 7 + size.Y / 2, 0)),
+			Color = mode.accent,
+			Material = Enum.Material.SmoothPlastic,
+			CanCollide = false,
+			CanTouch = false,
+			Transparency = 1,
+		}, folder)
+		zone:SetAttribute("ModeId", mode.id)
+		tag(zone, "ModeZone")
+
+		modeZones[mode.id] = zone
+		modeSigns[mode.id] = buildModeSign(pad, mode)
+	end
+end
+
+-- ---------------------------------------------------------------------------
+-- Arena + tower
+-- ---------------------------------------------------------------------------
+
+local function buildArena(parent: Instance)
+	local theme = ThemeConfig.Current()
+
+	local arenaFolder = Instance.new("Folder")
+	arenaFolder.Name = "Arena"
+	arenaFolder.Parent = parent
+
+	-- Circular island floor. A Part with Shape = Cylinder has its axis on X,
+	-- so it is rotated 90 degrees around Z to lie flat.
+	local floor = makePart({
+		Name = "ArenaFloor",
+		Shape = Enum.PartType.Cylinder,
+		Size = Vector3.new(8, ARENA_RADIUS * 2, ARENA_RADIUS * 2),
+		CFrame = CFrame.new(0, -4, 0) * CFrame.Angles(0, 0, math.rad(90)),
+		Color = theme.floorColor,
+		Material = Enum.Material.Sandstone,
+	}, arenaFolder)
+	floor.CanCollide = true
+
+	-- Rim wall so players cannot fall off the island.
+	local wallSegments = 36
+	local segmentLength = (2 * math.pi * ARENA_RADIUS) / wallSegments + 1.5
+	for i = 1, wallSegments do
+		local angle = ((i - 1) / wallSegments) * math.pi * 2
+		local position = Vector3.new(math.cos(angle) * ARENA_RADIUS, 5, math.sin(angle) * ARENA_RADIUS)
+		makePart({
+			Name = "Rim",
+			Size = Vector3.new(segmentLength, 14, 2),
+			CFrame = CFrame.new(position) * CFrame.Angles(0, -angle + math.pi / 2, 0),
+			Color = theme.accentColor,
+			Material = Enum.Material.Brick,
+		}, arenaFolder)
+	end
+
+	-- Spawn positions arranged in a ring around the tower.
+	for i = 1, SPAWN_COUNT do
+		local angle = ((i - 1) / SPAWN_COUNT) * math.pi * 2
+		local position = Vector3.new(math.cos(angle) * SPAWN_RADIUS, 1, math.sin(angle) * SPAWN_RADIUS)
+		local pad = makePart({
+			Name = `ArenaSpawn_{i}`,
+			Size = Vector3.new(8, 1, 8),
+			CFrame = CFrame.new(position),
+			Color = Color3.fromRGB(235, 230, 220),
+			Material = Enum.Material.SmoothPlastic,
+			CanCollide = false,
+			Transparency = 0.55,
+		}, arenaFolder)
+		tag(pad, "ArenaSpawn")
+		table.insert(arenaSpawns, pad)
+	end
+
+	-- Central sniper tower.
+	local towerFolder = Instance.new("Folder")
+	towerFolder.Name = "SniperTower"
+	towerFolder.Parent = arenaFolder
+	tag(towerFolder, "SniperTower")
+
+	makePart({
+		Name = "Base",
+		Shape = Enum.PartType.Cylinder,
+		Size = Vector3.new(8, 26, 26),
+		CFrame = CFrame.new(0, 0, 0) * CFrame.Angles(0, 0, math.rad(90)),
+		Color = Color3.fromRGB(64, 66, 74),
+		Material = Enum.Material.Concrete,
+	}, towerFolder)
+
+	makePart({
+		Name = "Column",
+		Size = Vector3.new(12, 22, 12),
+		CFrame = CFrame.new(0, 15, 0),
+		Color = Color3.fromRGB(86, 88, 96),
+		Material = Enum.Material.Concrete,
+	}, towerFolder)
+
+	makePart({
+		Name = "Platform",
+		Size = Vector3.new(22, 2, 22),
+		CFrame = CFrame.new(0, 27, 0),
+		Color = theme.accentColor,
+		Material = Enum.Material.Metal,
+	}, towerFolder)
+
+	-- Decorative guard figure, so the tower does not look empty.
+	makePart({
+		Name = "Guard",
+		Size = Vector3.new(4, 5, 2.4),
+		CFrame = CFrame.new(0, 30.5, 0),
+		Color = Color3.fromRGB(34, 36, 44),
+		Material = Enum.Material.SmoothPlastic,
+		CanCollide = false,
+	}, towerFolder)
+
+	makePart({
+		Name = "GuardHead",
+		Size = Vector3.new(2.6, 2.6, 2.6),
+		CFrame = CFrame.new(0, 34.3, 0),
+		Color = Color3.fromRGB(210, 190, 160),
+		Material = Enum.Material.SmoothPlastic,
+		CanCollide = false,
+	}, towerFolder)
+
+	local barrel = makePart({
+		Name = "Barrel",
+		Size = Vector3.new(2, 2, 16),
+		CFrame = CFrame.new(0, 31.5, 8),
+		Color = Color3.fromRGB(28, 30, 36),
+		Material = Enum.Material.Metal,
+		CanCollide = false,
+	}, towerFolder)
+	tag(barrel, "SniperBarrel")
+	sniperBarrel = barrel
+
+	local muzzle = Instance.new("Attachment")
+	muzzle.Name = "Muzzle"
+	muzzle.Position = Vector3.new(0, 0, -8)
+	muzzle.Parent = barrel
+
+	local muzzleLight = Instance.new("PointLight")
+	muzzleLight.Brightness = 0
+	muzzleLight.Range = 24
+	muzzleLight.Color = Color3.fromRGB(255, 140, 90)
+	muzzleLight.Parent = barrel
+	muzzleLight.Name = "MuzzleFlash"
+end
+
+-- ---------------------------------------------------------------------------
+-- Public API
+-- ---------------------------------------------------------------------------
+
+function MapBuilder.Build()
+	if mapFolder and mapFolder.Parent then
+		mapFolder:Destroy()
+	end
+
+	arenaSpawns = {}
+	lobbySpawn = nil
+	sniperBarrel = nil
+	table.clear(modeZones)
+	table.clear(modeSigns)
+
+	local folder = Instance.new("Folder")
+	folder.Name = "Map"
+	folder.Parent = Workspace
+	mapFolder = folder
+
+	buildLobby(folder)
+	buildArena(folder)
+	MapBuilder.SetupLighting()
+end
+
+function MapBuilder.GetLobbySpawn(): BasePart?
+	return lobbySpawn
+end
+
+function MapBuilder.GetArenaSpawns(): { BasePart }
+	return arenaSpawns
+end
+
+function MapBuilder.GetSniperBarrel(): BasePart?
+	return sniperBarrel
+end
+
+function MapBuilder.GetModeZones(): { [string]: BasePart }
+	return modeZones
+end
+
+function MapBuilder.GetModeSigns(): { [string]: { [string]: TextLabel } }
+	return modeSigns
+end
+
+return MapBuilder
+]]></ProtectedString>
+			</Properties>
+		</Item>
+	</Item>
+	<Item class="StarterGui" referent="RBX30">
+		<Properties>
+			<string name="Name">StarterGui</string>
+		</Properties>
+	</Item>
+	<Item class="StarterPlayer" referent="RBX31">
+		<Properties>
+			<string name="Name">StarterPlayer</string>
+		</Properties>
+		<Item class="StarterPlayerScripts" referent="RBX32">
+			<Properties>
+				<string name="Name">StarterPlayerScripts</string>
+			</Properties>
+			<Item class="Folder" referent="RBX33">
+				<Properties>
+					<string name="Name">Controllers</string>
+				</Properties>
+				<Item class="ModuleScript" referent="RBX34">
+					<Properties>
+						<string name="Name">AudioController</string>
+						<bool name="Disabled">false</bool>
+						<ProtectedString name="Source"><![CDATA[--[[
+	AudioController
+	Small, asset-optional sound layer. Empty sound ids in GameConfig.Sounds
+	are ignored, so the game is fully playable without uploading audio.
+]]
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local SoundService = game:GetService("SoundService")
+
+local GameConfig = require(ReplicatedStorage.Shared.GameConfig)
+
+local AudioController = {}
+
+local sounds = {}
+
+function AudioController.Init()
+	for key, id in pairs(GameConfig.Sounds) do
+		if typeof(id) == "string" and #id > 0 then
+			local sound = Instance.new("Sound")
+			sound.Name = `Tof_{key}`
+			sound.SoundId = id
+			sound.Volume = 0.5
+			sound.Parent = SoundService
+			sounds[key] = sound
+		end
+	end
+end
+
+function AudioController.Play(key: string)
+	local sound = sounds[key]
+	if sound then
+		sound:Play()
+	end
+end
+
+return AudioController
+]]></ProtectedString>
+					</Properties>
+				</Item>
+				<Item class="ModuleScript" referent="RBX35">
+					<Properties>
+						<string name="Name">EffectsController</string>
+						<bool name="Disabled">false</bool>
+						<ProtectedString name="Source"><![CDATA[--[[
+	EffectsController
+	Purely visual sniper sequence (SDD §5.3): aim, tracer, impact, damage
+	flash. Damage has already been applied by the server before this event
+	arrives; nothing here can change health or scores.
+]]
+
+local CollectionService = game:GetService("CollectionService")
+local Players = game:GetService("Players")
+local TweenService = game:GetService("TweenService")
+local Workspace = game:GetService("Workspace")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Net = require(ReplicatedStorage.Shared.Net)
+
+local localPlayer = Players.LocalPlayer
+
+local EffectsController = {}
+
+local ui = nil
+
+local function findBarrel()
+	local tagged = CollectionService:GetTagged("SniperBarrel")
+	return tagged[1]
+end
+
+local function muzzlePosition(barrel)
+	if not barrel then
+		return nil
+	end
+
+	local muzzle = barrel:FindFirstChild("Muzzle")
+	if muzzle and muzzle:IsA("Attachment") then
+		return muzzle.WorldPosition
+	end
+
+	return barrel.Position
+end
+
+local function spawnTracer(origin, target)
+	local distance = (target - origin).Magnitude
+	local tracer = Instance.new("Part")
+	tracer.Name = "SniperTracer"
+	tracer.Anchored = true
+	tracer.CanCollide = false
+	tracer.CanQuery = false
+	tracer.CanTouch = false
+	tracer.Material = Enum.Material.Neon
+	tracer.Color = Color3.fromRGB(255, 196, 120)
+	tracer.Size = Vector3.new(0.35, 0.35, distance)
+	tracer.CFrame = CFrame.lookAt(origin, target) * CFrame.new(0, 0, -distance / 2)
+	tracer.Transparency = 0.15
+	tracer.Parent = Workspace
+
+	TweenService:Create(tracer, TweenInfo.new(0.35, Enum.EasingStyle.Quad), {
+		Transparency = 1,
+	}):Play()
+
+	task.delay(0.4, function()
+		tracer:Destroy()
+	end)
+end
+
+local function spawnImpact(position)
+	local impact = Instance.new("Part")
+	impact.Name = "SniperImpact"
+	impact.Shape = Enum.PartType.Ball
+	impact.Anchored = true
+	impact.CanCollide = false
+	impact.CanQuery = false
+	impact.CanTouch = false
+	impact.Material = Enum.Material.Neon
+	impact.Color = Color3.fromRGB(255, 110, 90)
+	impact.Size = Vector3.new(1.5, 1.5, 1.5)
+	impact.Position = position
+	impact.Transparency = 0.1
+	impact.Parent = Workspace
+
+	TweenService:Create(impact, TweenInfo.new(0.45, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+		Size = Vector3.new(7, 7, 7),
+		Transparency = 1,
+	}):Play()
+
+	task.delay(0.5, function()
+		impact:Destroy()
+	end)
+end
+
+local function flashMuzzle(barrel)
+	if not barrel then
+		return
+	end
+
+	local light = barrel:FindFirstChild("MuzzleFlash")
+	if light and light:IsA("PointLight") then
+		light.Brightness = 5
+		TweenService:Create(light, TweenInfo.new(0.3), { Brightness = 0 }):Play()
+	end
+end
+
+local function aimBarrel(barrel, target)
+	if not barrel then
+		return
+	end
+
+	local flatTarget = Vector3.new(target.X, barrel.Position.Y, target.Z)
+	if (flatTarget - barrel.Position).Magnitude < 1 then
+		return
+	end
+
+	barrel.CFrame = CFrame.lookAt(barrel.Position, flatTarget)
+end
+
+function EffectsController.Init(uiController)
+	ui = uiController
+
+	local sniperEvent = Net.get("SniperEvent")
+	if not sniperEvent then
+		return
+	end
+
+	sniperEvent.OnClientEvent:Connect(function(payload)
+		local targetPlayer = payload.player
+		if not targetPlayer then
+			return
+		end
+
+		local character = targetPlayer.Character
+		local root = character and character:FindFirstChild("HumanoidRootPart")
+		if not root or not root:IsA("BasePart") then
+			return
+		end
+
+		local targetPosition = root.Position
+		local barrel = findBarrel()
+		local origin = muzzlePosition(barrel) or (targetPosition + Vector3.new(0, 30, 0))
+
+		aimBarrel(barrel, targetPosition)
+		flashMuzzle(barrel)
+		spawnTracer(origin, targetPosition)
+		spawnImpact(targetPosition)
+
+		if targetPlayer == localPlayer then
+			ui.FlashDamage()
+		end
+	end)
+end
+
+return EffectsController
+]]></ProtectedString>
+					</Properties>
+				</Item>
+				<Item class="ModuleScript" referent="RBX36">
+					<Properties>
+						<string name="Name">LobbyController</string>
+						<bool name="Disabled">false</bool>
+						<ProtectedString name="Source"><![CDATA[--[[
+	LobbyController
+	Client presentation for the lobby queue (Lobby & Mode Selection SDD v1.0).
+	It renders QueueUpdate / ModePanelUpdate / LobbyStateUpdate payloads and
+	sends Ready / Unready intents. All queue decisions stay on the server.
+]]
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Net = require(ReplicatedStorage.Shared.Net)
+
+local localPlayer = Players.LocalPlayer
+
+local LobbyController = {}
+
+local ui = nil
+local activeModeId = nil
+local isReady = false
+local spectating = false
+
+local LIVE_STATES = {
+	ROUND_INTRO = true,
+	QUESTION_START = true,
+	QUESTION_ACTIVE = true,
+	QUESTION_EVALUATION = true,
+	ELIMINATION = true,
+	MATCH_END = true,
+	RESULTS = true,
+}
+
+local function bindRequests()
+	local requestReady = Net.get("RequestReady")
+	local requestUnready = Net.get("RequestUnready")
+
+	if requestReady and requestUnready then
+		ui.SetLobbyHandlers(function(modeId, shouldReady)
+			if type(modeId) ~= "string" then
+				return
+			end
+			if shouldReady then
+				requestReady:FireServer({ modeId = modeId })
+			else
+				requestUnready:FireServer({ modeId = modeId })
+			end
+		end)
+	else
+		warn("[LobbyController] Ready remotes are unavailable")
+	end
+end
+
+local function handleModePanel(payload)
+	activeModeId = payload.modeId
+	isReady = payload.ready == true
+	ui.UpdateModePanel(payload)
+end
+
+local function handleLobbyState(payload)
+	ui.UpdateLobbyState(payload)
+end
+
+-- The lobby panel is visible exactly while the player is not in a live match.
+-- Spectators (players who joined mid-match) and eliminated players keep it.
+local function handleMatchUpdate(payload)
+	local state = payload.state
+
+	if payload.snapshot then
+		spectating = payload.participating == false
+	elseif state == "WAITING" or state == "RETURN_TO_LOBBY" then
+		spectating = false
+	end
+
+	if state == "WAITING" or state == "RETURN_TO_LOBBY" then
+		ui.SetLobbyVisible(true)
+	elseif state == "STARTING" then
+		ui.SetLobbyVisible(false)
+	elseif LIVE_STATES[state] then
+		ui.SetLobbyVisible(spectating)
+	end
+end
+
+function LobbyController.Init(uiController)
+	ui = uiController
+
+	bindRequests()
+
+	local modePanel = Net.get("ModePanelUpdate")
+	if modePanel then
+		modePanel.OnClientEvent:Connect(handleModePanel)
+	end
+
+	local lobbyState = Net.get("LobbyStateUpdate")
+	if lobbyState then
+		lobbyState.OnClientEvent:Connect(handleLobbyState)
+	end
+
+	local matchUpdate = Net.get("MatchUpdate")
+	if matchUpdate then
+		matchUpdate.OnClientEvent:Connect(handleMatchUpdate)
+	end
+
+	local eliminationEvent = Net.get("EliminationEvent")
+	if eliminationEvent then
+		eliminationEvent.OnClientEvent:Connect(function(payload)
+			if payload.playerUserId == localPlayer.UserId then
+				spectating = true
+				ui.SetLobbyVisible(true)
+			end
+		end)
+	end
+
+	ui.SetLobbyVisible(true)
+end
+
+function LobbyController.GetActiveMode()
+	return activeModeId
+end
+
+function LobbyController.IsReady()
+	return isReady
+end
+
+return LobbyController
+]]></ProtectedString>
+					</Properties>
+				</Item>
+				<Item class="ModuleScript" referent="RBX37">
+					<Properties>
+						<string name="Name">MatchController</string>
+						<bool name="Disabled">false</bool>
+						<ProtectedString name="Source"><![CDATA[--[[
+	MatchController
+	Translates server match state and player state into UI state (SDD §9).
+	It never decides gameplay outcomes. Lobby and mode-panel presentation is
+	owned by the Lobby controllers (Lobby & Mode Selection SDD v1.0).
+]]
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Net = require(ReplicatedStorage.Shared.Net)
+
+local localPlayer = Players.LocalPlayer
+
+local MatchController = {}
+
+local ui = nil
+local audio = nil
+local eliminated = false
+local spectating = false
+local currentState = "WAITING"
+
+local function leaveMatchUi()
+	ui.ShowHud(false)
+	ui.HideRoundIntro()
+	ui.SetAnswersEnabled(false)
+	ui.ClearQuestionDeadline()
+end
+
+local function handleMatchUpdate(payload)
+	ui.SetRound(payload.round or 1)
+	ui.SetQuestionCounter(payload.questionNumber or 0, payload.roundQuestionTotal or 0)
+
+	local matchState = payload.state
+	currentState = matchState
+
+	-- Snapshot updates tell a client whether it is actually in the running
+	-- match. Players who join mid-match wait in the lobby until the next one.
+	if payload.snapshot then
+		spectating = payload.participating == false
+		if spectating then
+			ui.HideResults()
+		end
+	elseif matchState == "WAITING" then
+		spectating = false
+	end
+
+	if matchState == "WAITING" then
+		eliminated = false
+		ui.HideResults()
+		ui.HideEliminated()
+		leaveMatchUi()
+	elseif matchState == "STARTING" then
+		eliminated = false
+		ui.HideResults()
+		ui.HideEliminated()
+		leaveMatchUi()
+	elseif matchState == "ROUND_INTRO" then
+		ui.HideResults()
+		ui.ShowHud(false)
+		ui.SetAnswersEnabled(false)
+		ui.ClearQuestionDeadline()
+		if not eliminated and not spectating then
+			ui.ShowRoundIntro(payload.round or 1)
+		else
+			ui.HideRoundIntro()
+		end
+	elseif matchState == "QUESTION_START" then
+		ui.HideRoundIntro()
+		ui.HideResults()
+		if not eliminated and not spectating then
+			ui.ShowHud(true)
+		end
+	elseif matchState == "QUESTION_ACTIVE" then
+		ui.HideRoundIntro()
+		ui.HideResults()
+		if not eliminated and not spectating then
+			ui.ShowHud(true)
+			ui.SetQuestionDeadline(payload.deadline, payload.duration or 1)
+		end
+	elseif matchState == "QUESTION_EVALUATION" then
+		ui.SetAnswersEnabled(false)
+	elseif matchState == "ELIMINATION" then
+		ui.SetAnswersEnabled(false)
+	elseif matchState == "MATCH_END" then
+		ui.HideRoundIntro()
+		ui.SetAnswersEnabled(false)
+		ui.ClearQuestionDeadline()
+	elseif matchState == "RESULTS" then
+		ui.HideRoundIntro()
+		ui.ShowHud(false)
+		ui.SetAnswersEnabled(false)
+	elseif matchState == "RETURN_TO_LOBBY" then
+		eliminated = false
+		ui.HideResults()
+		ui.HideEliminated()
+		leaveMatchUi()
+	end
+end
+
+local function handlePlayerState(payload)
+	ui.SetHealth(payload.health or 0, payload.maxHealth or 3)
+	ui.SetScore(payload.score or 0)
+	ui.SetStreak(payload.streak or 0, payload.multiplier or 1)
+
+	if payload.status == "ELIMINATED" then
+		eliminated = true
+		ui.SetAnswersEnabled(false)
+		ui.ShowEliminated()
+		ui.ShowHud(false)
+	end
+end
+
+function MatchController.Init(uiController, audioController)
+	ui = uiController
+	audio = audioController
+
+	ui.SetAnswersEnabled(false)
+
+	local matchUpdate = Net.get("MatchUpdate")
+	local playerStateUpdate = Net.get("PlayerStateUpdate")
+	local eliminationEvent = Net.get("EliminationEvent")
+	local resultsUpdate = Net.get("ResultsUpdate")
+
+	if matchUpdate then
+		matchUpdate.OnClientEvent:Connect(handleMatchUpdate)
+	end
+
+	if playerStateUpdate then
+		playerStateUpdate.OnClientEvent:Connect(handlePlayerState)
+	end
+
+	if eliminationEvent then
+		eliminationEvent.OnClientEvent:Connect(function(payload)
+			if payload.playerUserId == localPlayer.UserId then
+				eliminated = true
+				ui.SetAnswersEnabled(false)
+				ui.ShowEliminated()
+				ui.ShowHud(false)
+				audio.Play("Eliminated")
+			end
+		end)
+	end
+
+	if resultsUpdate then
+		resultsUpdate.OnClientEvent:Connect(function(payload)
+			eliminated = false
+			ui.ShowResults(payload)
+			audio.Play(if (payload.yourRank or 99) <= 3 then "Victory" else "AnswerCorrect")
+		end)
+	end
+end
+
+function MatchController.GetState()
+	return currentState
+end
+
+function MatchController.IsSpectating()
+	return spectating
+end
+
+return MatchController
+]]></ProtectedString>
+					</Properties>
+				</Item>
+				<Item class="ModuleScript" referent="RBX38">
+					<Properties>
+						<string name="Name">QuestionController</string>
+						<bool name="Disabled">false</bool>
+						<ProtectedString name="Source"><![CDATA[--[[
+	QuestionController
+	Shows the player's own question and sends exactly one answer per question
+	(SDD §2.3 / §10.3). The server remains the only source of truth.
+]]
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Net = require(ReplicatedStorage.Shared.Net)
+
+local QuestionController = {}
+
+local ui = nil
+local audio = nil
+local currentQuestion = nil
+local submitted = false
+
+function QuestionController.Init(uiController, audioController)
+	ui = uiController
+	audio = audioController
+
+	local questionUpdate = Net.get("QuestionUpdate")
+	local answerFeedback = Net.get("AnswerFeedback")
+	local submitAnswer = Net.get("SubmitAnswer")
+
+	if questionUpdate then
+		questionUpdate.OnClientEvent:Connect(function(payload)
+			currentQuestion = payload
+			submitted = false
+
+			ui.SetLobbyVisible(false)
+			ui.ShowHud(true)
+			ui.SetRound(payload.round or 1)
+			ui.SetQuestionCounter(payload.questionNumber or 1, payload.roundQuestionTotal or 1)
+			ui.SetQuestion(payload.statement, payload.category)
+			ui.ResetAnswers()
+			ui.SetAnswersEnabled(true)
+			ui.SetQuestionDeadline(payload.deadline, payload.duration)
+		end)
+	end
+
+	if submitAnswer then
+		ui.SetAnswerHandler(function(answer)
+			if not currentQuestion or submitted then
+				return
+			end
+			submitted = true
+			submitAnswer:FireServer({
+				questionId = currentQuestion.questionId,
+				answer = answer,
+			})
+		end)
+	end
+
+	ui.SetTimeoutHandler(function()
+		submitted = true
+		ui.SetAnswersEnabled(false)
+		ui.ShowFeedback("wrong", "TIME'S UP")
+	end)
+
+	if answerFeedback then
+		answerFeedback.OnClientEvent:Connect(function(payload)
+			ui.SetAnswersEnabled(false)
+
+			if payload.isCorrect then
+				audio.Play("AnswerCorrect")
+				ui.ShowFeedback("correct", string.format("CORRECT  +%d", payload.earnedPoints or 0))
+
+				if payload.healed then
+					task.delay(0.9, function()
+						ui.ShowFeedback("correct", "HP RESTORED  ♥")
+					end)
+				end
+			elseif payload.timedOut then
+				audio.Play("AnswerWrong")
+				ui.ShowFeedback("wrong", "TIME'S UP  -1 HP")
+			else
+				audio.Play("AnswerWrong")
+				ui.ShowFeedback("wrong", "WRONG  -1 HP")
+			end
+		end)
+	end
+end
+
+return QuestionController
+]]></ProtectedString>
+					</Properties>
+				</Item>
+				<Item class="ModuleScript" referent="RBX39">
+					<Properties>
+						<string name="Name">UIController</string>
+						<bool name="Disabled">false</bool>
+						<ProtectedString name="Source"><![CDATA[--[[
+	UIController
+	Builds and owns the gameplay interface in code (no hand-placed GUIs needed):
+	gameplay HUD, answer buttons, feedback toast, elimination overlay and the
+	post-match results screen (SDD §10). Lobby/mode-panel UI lives in the
+	Lobby controllers (Lobby & Mode Selection SDD v1.0).
+
+	The countdown is always derived from the server deadline using
+	workspace:GetServerTimeNow(), never from a client-side tick stream.
+]]
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+
+local localPlayer = Players.LocalPlayer
+local playerGui = localPlayer:WaitForChild("PlayerGui")
+
+local UIController = {}
+
+local COLORS = {
+	Background = Color3.fromRGB(14, 16, 22),
+	Panel = Color3.fromRGB(26, 29, 38),
+	PanelLight = Color3.fromRGB(38, 42, 54),
+	Stroke = Color3.fromRGB(72, 80, 98),
+	Text = Color3.fromRGB(244, 246, 250),
+	Muted = Color3.fromRGB(160, 168, 184),
+	True = Color3.fromRGB(38, 160, 92),
+	False = Color3.fromRGB(198, 62, 62),
+	Correct = Color3.fromRGB(86, 220, 140),
+	Wrong = Color3.fromRGB(255, 108, 108),
+	Gold = Color3.fromRGB(240, 196, 84),
+	Timer = Color3.fromRGB(120, 200, 255),
+	TimerLow = Color3.fromRGB(255, 96, 96),
+}
+
+local FONT = Enum.Font.Gotham
+local FONT_BOLD = Enum.Font.GothamBold
+local FONT_BLACK = Enum.Font.GothamBlack
+
+-- ---------------------------------------------------------------------------
+-- Build helpers
+-- ---------------------------------------------------------------------------
+
+local function corner(instance, radius)
+	local c = Instance.new("UICorner")
+	c.CornerRadius = UDim.new(0, radius or 12)
+	c.Parent = instance
+	return c
+end
+
+local function stroke(instance, color, thickness)
+	local s = Instance.new("UIStroke")
+	s.Color = color or COLORS.Stroke
+	s.Thickness = thickness or 1.5
+	s.ApplyStrokeMode = Enum.ApplyStrokeMode.Border
+	s.Parent = instance
+	return s
+end
+
+local function padding(instance, amount)
+	local p = Instance.new("UIPadding")
+	p.PaddingTop = UDim.new(0, amount)
+	p.PaddingBottom = UDim.new(0, amount)
+	p.PaddingLeft = UDim.new(0, amount)
+	p.PaddingRight = UDim.new(0, amount)
+	p.Parent = instance
+	return p
+end
+
+local function frame(parent, name, color, transparency)
+	local f = Instance.new("Frame")
+	f.Name = name
+	f.BackgroundColor3 = color or COLORS.Panel
+	f.BackgroundTransparency = transparency or 0
+	f.BorderSizePixel = 0
+	f.Parent = parent
+	return f
+end
+
+local function label(parent, name, text, font, textSize, color)
+	local l = Instance.new("TextLabel")
+	l.Name = name
+	l.BackgroundTransparency = 1
+	l.Font = font or FONT
+	l.Text = text or ""
+	l.TextColor3 = color or COLORS.Text
+	l.TextSize = textSize or 16
+	l.TextXAlignment = Enum.TextXAlignment.Center
+	l.TextYAlignment = Enum.TextYAlignment.Center
+	l.Parent = parent
+	return l
+end
+
+local function addTextConstraint(instance, minSize, maxSize)
+	local c = Instance.new("UITextSizeConstraint")
+	c.MinTextSize = minSize or 12
+	c.MaxTextSize = maxSize or 48
+	c.Parent = instance
+end
+
+local function addSizeConstraint(instance, minSize, maxSize)
+	local c = Instance.new("UISizeConstraint")
+	c.MinSize = minSize
+	c.MaxSize = maxSize
+	c.Parent = instance
+	return c
+end
+
+-- ---------------------------------------------------------------------------
+-- Root
+-- ---------------------------------------------------------------------------
+
+local screenGui = Instance.new("ScreenGui")
+screenGui.Name = "TrueOrFalseUI"
+screenGui.ResetOnSpawn = false
+screenGui.IgnoreGuiInset = true
+screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+screenGui.DisplayOrder = 20
+screenGui.Parent = playerGui
+
+-- ---------------------------------------------------------------------------
+-- Gameplay HUD
+-- ---------------------------------------------------------------------------
+
+local hud = frame(screenGui, "Hud", COLORS.Background, 1)
+hud.Size = UDim2.fromScale(1, 1)
+hud.Visible = false
+
+local topBar = frame(hud, "TopBar", COLORS.Panel, 0.15)
+topBar.AnchorPoint = Vector2.new(0.5, 0)
+topBar.Position = UDim2.new(0.5, 0, 0, 14)
+topBar.Size = UDim2.new(0.92, 0, 0, 62)
+addSizeConstraint(topBar, Vector2.new(260, 52), Vector2.new(920, 62))
+corner(topBar, 14)
+stroke(topBar, COLORS.Stroke, 1)
+
+local roundLabel = label(topBar, "Round", "ROUND 1", FONT_BOLD, 22, COLORS.Text)
+roundLabel.Size = UDim2.new(0.6, -20, 1, 0)
+roundLabel.Position = UDim2.new(0, 16, 0, 0)
+roundLabel.TextXAlignment = Enum.TextXAlignment.Left
+
+local timerLabel = label(topBar, "Timer", "--", FONT_BLACK, 26, COLORS.Timer)
+timerLabel.Size = UDim2.new(0.4, -20, 1, 0)
+timerLabel.Position = UDim2.new(0.6, 4, 0, 0)
+timerLabel.TextXAlignment = Enum.TextXAlignment.Right
+
+local timerTrack = frame(topBar, "TimerTrack", Color3.fromRGB(48, 52, 64), 0.2)
+timerTrack.AnchorPoint = Vector2.new(0.5, 1)
+timerTrack.Position = UDim2.new(0.5, 0, 1, -4)
+timerTrack.Size = UDim2.new(1, -28, 0, 4)
+corner(timerTrack, 2)
+
+local timerFill = frame(timerTrack, "Fill", COLORS.Timer, 0)
+timerFill.Size = UDim2.fromScale(1, 1)
+corner(timerFill, 2)
+
+local questionCard = frame(hud, "QuestionCard", COLORS.Panel, 0.06)
+questionCard.AnchorPoint = Vector2.new(0.5, 0.5)
+questionCard.Position = UDim2.new(0.5, 0, 0.36, 0)
+questionCard.Size = UDim2.new(0.92, 0, 0.3, 0)
+addSizeConstraint(questionCard, Vector2.new(280, 150), Vector2.new(900, 320))
+corner(questionCard, 18)
+stroke(questionCard, COLORS.Stroke, 1.5)
+padding(questionCard, 18)
+
+local counterLabel = label(questionCard, "Counter", "Question 1 / 4", FONT, 16, COLORS.Muted)
+counterLabel.Size = UDim2.new(1, 0, 0, 22)
+counterLabel.Position = UDim2.new(0, 0, 0, 0)
+
+local categoryLabel = label(questionCard, "Category", "", FONT_BOLD, 13, COLORS.Timer)
+categoryLabel.Size = UDim2.new(1, 0, 0, 20)
+categoryLabel.Position = UDim2.new(0, 0, 0, 24)
+
+local statementLabel = label(questionCard, "Statement", "", FONT_BOLD, 30, COLORS.Text)
+statementLabel.Size = UDim2.new(1, 0, 1, -68)
+statementLabel.Position = UDim2.new(0, 0, 0, 52)
+statementLabel.TextWrapped = true
+statementLabel.TextScaled = true
+addTextConstraint(statementLabel, 16, 36)
+
+local instructionLabel = label(questionCard, "Instruction", "Answer TRUE or FALSE", FONT, 14, COLORS.Muted)
+instructionLabel.Size = UDim2.new(1, 0, 0, 18)
+instructionLabel.AnchorPoint = Vector2.new(0.5, 1)
+instructionLabel.Position = UDim2.new(0.5, 0, 1, 0)
+
+local answerRow = frame(hud, "AnswerRow", COLORS.Background, 1)
+answerRow.AnchorPoint = Vector2.new(0.5, 0.5)
+answerRow.Position = UDim2.new(0.5, 0, 0.66, 0)
+answerRow.Size = UDim2.new(0.92, 0, 0.14, 0)
+addSizeConstraint(answerRow, Vector2.new(280, 60), Vector2.new(900, 110))
+
+local answerLayout = Instance.new("UIListLayout")
+answerLayout.FillDirection = Enum.FillDirection.Horizontal
+answerLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+answerLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+answerLayout.Padding = UDim.new(0, 16)
+answerLayout.Parent = answerRow
+
+local function makeAnswerButton(name, text, color)
+	local button = Instance.new("TextButton")
+	button.Name = name
+	button.Size = UDim2.new(0.46, 0, 1, 0)
+	button.BackgroundColor3 = color
+	button.AutoButtonColor = false
+	button.Font = FONT_BLACK
+	button.Text = text
+	button.TextColor3 = COLORS.Text
+	button.TextScaled = true
+	button.BorderSizePixel = 0
+	button.Parent = answerRow
+	corner(button, 16)
+	addTextConstraint(button, 18, 44)
+	local buttonStroke = stroke(button, Color3.fromRGB(255, 255, 255), 2)
+	buttonStroke.Transparency = 0.75
+	return button
+end
+
+local trueButton = makeAnswerButton("TrueButton", "TRUE", COLORS.True)
+local falseButton = makeAnswerButton("FalseButton", "FALSE", COLORS.False)
+
+local statsBar = frame(hud, "StatsBar", COLORS.Panel, 0.15)
+statsBar.AnchorPoint = Vector2.new(0.5, 1)
+statsBar.Position = UDim2.new(0.5, 0, 1, -14)
+statsBar.Size = UDim2.new(0.92, 0, 0, 58)
+addSizeConstraint(statsBar, Vector2.new(260, 52), Vector2.new(920, 58))
+corner(statsBar, 14)
+stroke(statsBar, COLORS.Stroke, 1)
+
+local statsLayout = Instance.new("UIListLayout")
+statsLayout.FillDirection = Enum.FillDirection.Horizontal
+statsLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+statsLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+statsLayout.Padding = UDim.new(0, 8)
+statsLayout.Parent = statsBar
+
+local function makeStat(name, caption, initial, color)
+	local container = frame(statsBar, name, COLORS.PanelLight, 0.35)
+	container.Size = UDim2.new(0.3, 0, 0.72, 0)
+	addSizeConstraint(container, Vector2.new(80, 40), Vector2.new(260, 44))
+	corner(container, 10)
+
+	local captionLabel = label(container, "Caption", caption, FONT_BOLD, 11, COLORS.Muted)
+	captionLabel.Size = UDim2.new(1, 0, 0.36, 0)
+	captionLabel.Position = UDim2.new(0, 0, 0, 2)
+
+	local valueLabel = label(container, "Value", initial, FONT_BOLD, 18, color or COLORS.Text)
+	valueLabel.Size = UDim2.new(1, 0, 0.6, 0)
+	valueLabel.Position = UDim2.new(0, 0, 0.38, 0)
+
+	return valueLabel
+end
+
+local healthValue = makeStat("HealthStat", "HEALTH", "♥ ♥ ♥", COLORS.Wrong)
+local scoreValue = makeStat("ScoreStat", "SCORE", "0", COLORS.Text)
+local streakValue = makeStat("StreakStat", "STREAK", "0  (1.0x)", COLORS.Gold)
+
+local feedback = frame(hud, "Feedback", COLORS.Panel, 0.08)
+feedback.AnchorPoint = Vector2.new(0.5, 0.5)
+feedback.Position = UDim2.new(0.5, 0, 0.49, 0)
+feedback.Size = UDim2.new(0.7, 0, 0, 50)
+addSizeConstraint(feedback, Vector2.new(200, 44), Vector2.new(600, 50))
+feedback.Visible = false
+corner(feedback, 12)
+stroke(feedback, COLORS.Stroke, 1)
+local feedbackLabel = label(feedback, "Text", "", FONT_BOLD, 18, COLORS.Text)
+feedbackLabel.Size = UDim2.fromScale(1, 1)
+feedbackLabel.TextScaled = true
+addTextConstraint(feedbackLabel, 12, 20)
+padding(feedback, 8)
+
+-- ---------------------------------------------------------------------------
+-- Damage flash
+-- ---------------------------------------------------------------------------
+
+local damageFlash = frame(screenGui, "DamageFlash", COLORS.Wrong, 1)
+damageFlash.Size = UDim2.fromScale(1, 1)
+damageFlash.ZIndex = 5
+damageFlash.Visible = false
+
+-- ---------------------------------------------------------------------------
+-- Lobby & mode panel (Lobby & Mode Selection SDD v1.0 §5)
+-- ---------------------------------------------------------------------------
+
+local lobbyReadyHandler = nil
+local lobbyPanelMode = nil
+local lobbyReady = false
+local lobbyActEnabled = false
+
+-- The overlay is fully transparent and the panel is a compact READY card on
+-- the right edge so players can keep walking around the lobby while it is
+-- open. Queue counts, state and countdown already live on the floating mode
+-- sign above each platform, so this panel only carries the action.
+local lobbyOverlay = frame(screenGui, "Lobby", COLORS.Background, 1)
+lobbyOverlay.Size = UDim2.fromScale(1, 1)
+
+local lobbyAccent = frame(lobbyOverlay, "Accent", COLORS.Panel, 0.04)
+lobbyAccent.AnchorPoint = Vector2.new(1, 0.5)
+lobbyAccent.Position = UDim2.new(0.98, 0, 0.5, 0)
+lobbyAccent.Size = UDim2.new(0, 232, 0, 136)
+addSizeConstraint(lobbyAccent, Vector2.new(190, 120), Vector2.new(260, 160))
+corner(lobbyAccent, 16)
+stroke(lobbyAccent, COLORS.Stroke, 1.5)
+padding(lobbyAccent, 12)
+
+local lobbyContent = frame(lobbyAccent, "Content", COLORS.Panel, 1)
+lobbyContent.Size = UDim2.fromScale(1, 1)
+
+local lobbyLayout = Instance.new("UIListLayout")
+lobbyLayout.FillDirection = Enum.FillDirection.Vertical
+lobbyLayout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+lobbyLayout.VerticalAlignment = Enum.VerticalAlignment.Center
+lobbyLayout.Padding = UDim.new(0, 8)
+lobbyLayout.Parent = lobbyContent
+
+local lobbyReadyButton = Instance.new("TextButton")
+lobbyReadyButton.Name = "Ready"
+lobbyReadyButton.Size = UDim2.new(1, -4, 0, 66)
+lobbyReadyButton.BackgroundColor3 = COLORS.True
+lobbyReadyButton.BackgroundTransparency = 0.55
+lobbyReadyButton.AutoButtonColor = false
+lobbyReadyButton.Font = FONT_BLACK
+lobbyReadyButton.Text = "STEP ON A PLATFORM"
+lobbyReadyButton.TextColor3 = COLORS.Text
+lobbyReadyButton.TextScaled = true
+lobbyReadyButton.BorderSizePixel = 0
+lobbyReadyButton.Parent = lobbyContent
+corner(lobbyReadyButton, 12)
+addTextConstraint(lobbyReadyButton, 11, 24)
+
+-- Only shown when the server rejects an action (e.g. already queued in
+-- another mode). Stays hidden the rest of the time.
+local lobbyReason = label(lobbyContent, "Reason", "", FONT, 11, COLORS.Wrong)
+lobbyReason.Size = UDim2.new(1, -4, 0, 34)
+lobbyReason.TextWrapped = true
+lobbyReason.TextScaled = true
+lobbyReason.Visible = false
+addTextConstraint(lobbyReason, 8, 13)
+
+lobbyReadyButton.Activated:Connect(function()
+	if not lobbyActEnabled or not lobbyPanelMode then
+		return
+	end
+	if lobbyReadyHandler then
+		lobbyReadyHandler(lobbyPanelMode, not lobbyReady)
+	end
+end)
+
+local lobbyToggle = Instance.new("TextButton")
+lobbyToggle.Name = "LobbyToggle"
+lobbyToggle.Size = UDim2.new(0, 104, 0, 34)
+lobbyToggle.Position = UDim2.new(0, 16, 0, 16)
+lobbyToggle.BackgroundColor3 = COLORS.Panel
+lobbyToggle.BackgroundTransparency = 0.12
+lobbyToggle.AutoButtonColor = false
+lobbyToggle.Font = FONT_BOLD
+lobbyToggle.Text = "HIDE MENU"
+lobbyToggle.TextColor3 = COLORS.Text
+lobbyToggle.TextSize = 12
+lobbyToggle.BorderSizePixel = 0
+lobbyToggle.ZIndex = 10
+lobbyToggle.Parent = screenGui
+corner(lobbyToggle, 10)
+stroke(lobbyToggle, COLORS.Stroke, 1)
+
+lobbyToggle.Activated:Connect(function()
+	lobbyAccent.Visible = not lobbyAccent.Visible
+	lobbyToggle.Text = if lobbyAccent.Visible then "HIDE MENU" else "SHOW MENU"
+end)
+
+-- ---------------------------------------------------------------------------
+-- Eliminated overlay
+-- ---------------------------------------------------------------------------
+
+local eliminatedOverlay = frame(screenGui, "Eliminated", COLORS.Background, 0.25)
+eliminatedOverlay.Size = UDim2.fromScale(1, 1)
+eliminatedOverlay.Visible = false
+
+local eliminatedPanel = frame(eliminatedOverlay, "Panel", COLORS.Panel, 0.05)
+eliminatedPanel.AnchorPoint = Vector2.new(0.5, 0.5)
+eliminatedPanel.Position = UDim2.fromScale(0.5, 0.5)
+eliminatedPanel.Size = UDim2.new(0.8, 0, 0, 236)
+addSizeConstraint(eliminatedPanel, Vector2.new(260, 210), Vector2.new(560, 236))
+corner(eliminatedPanel, 18)
+stroke(eliminatedPanel, COLORS.Wrong, 2)
+
+local eliminatedTitle = label(eliminatedPanel, "Title", "ELIMINATED", FONT_BLACK, 40, COLORS.Wrong)
+eliminatedTitle.Size = UDim2.new(1, -32, 0, 56)
+eliminatedTitle.Position = UDim2.new(0, 16, 0, 22)
+eliminatedTitle.TextScaled = true
+addTextConstraint(eliminatedTitle, 24, 44)
+
+local eliminatedText = label(eliminatedPanel, "Text", "You'll still appear in the final results.", FONT, 16, COLORS.Muted)
+eliminatedText.Size = UDim2.new(1, -32, 0, 40)
+eliminatedText.Position = UDim2.new(0, 16, 0, 82)
+eliminatedText.TextWrapped = true
+eliminatedText.TextScaled = true
+addTextConstraint(eliminatedText, 11, 18)
+
+local eliminatedDismiss = Instance.new("TextButton")
+eliminatedDismiss.Name = "Dismiss"
+eliminatedDismiss.Size = UDim2.new(0, 200, 0, 38)
+eliminatedDismiss.AnchorPoint = Vector2.new(0.5, 0)
+eliminatedDismiss.Position = UDim2.new(0.5, 0, 0, 148)
+eliminatedDismiss.BackgroundColor3 = COLORS.PanelLight
+eliminatedDismiss.AutoButtonColor = false
+eliminatedDismiss.Font = FONT_BOLD
+eliminatedDismiss.Text = "BACK TO LOBBY"
+eliminatedDismiss.TextColor3 = COLORS.Text
+eliminatedDismiss.TextSize = 14
+eliminatedDismiss.BorderSizePixel = 0
+eliminatedDismiss.Parent = eliminatedPanel
+corner(eliminatedDismiss, 10)
+stroke(eliminatedDismiss, COLORS.Stroke, 1)
+
+eliminatedDismiss.Activated:Connect(function()
+	eliminatedOverlay.Visible = false
+end)
+
+-- ---------------------------------------------------------------------------
+-- Results overlay
+-- ---------------------------------------------------------------------------
+
+local resultsOverlay = frame(screenGui, "Results", COLORS.Background, 0.05)
+resultsOverlay.Size = UDim2.fromScale(1, 1)
+resultsOverlay.Visible = false
+
+local resultsPanel = frame(resultsOverlay, "Panel", COLORS.Panel, 0.02)
+resultsPanel.AnchorPoint = Vector2.new(0.5, 0.5)
+resultsPanel.Position = UDim2.fromScale(0.5, 0.5)
+resultsPanel.Size = UDim2.new(0.94, 0, 0.92, 0)
+addSizeConstraint(resultsPanel, Vector2.new(280, 360), Vector2.new(780, 660))
+corner(resultsPanel, 20)
+stroke(resultsPanel, COLORS.Stroke, 1.5)
+padding(resultsPanel, 18)
+
+local resultsTitle = label(resultsPanel, "Title", "MATCH RESULTS", FONT_BLACK, 34, COLORS.Text)
+resultsTitle.Size = UDim2.new(1, 0, 0, 44)
+resultsTitle.TextScaled = true
+addTextConstraint(resultsTitle, 18, 36)
+
+local resultsSubtitle = label(resultsPanel, "Subtitle", "", FONT_BOLD, 18, COLORS.Gold)
+resultsSubtitle.Size = UDim2.new(1, 0, 0, 26)
+resultsSubtitle.Position = UDim2.new(0, 0, 0, 46)
+resultsSubtitle.TextScaled = true
+addTextConstraint(resultsSubtitle, 12, 20)
+
+local resultsList = Instance.new("ScrollingFrame")
+resultsList.Name = "Rankings"
+resultsList.BackgroundTransparency = 1
+resultsList.BorderSizePixel = 0
+resultsList.Position = UDim2.new(0, 0, 0, 82)
+resultsList.Size = UDim2.new(1, 0, 1, -196)
+resultsList.CanvasSize = UDim2.new(0, 0, 0, 0)
+resultsList.AutomaticCanvasSize = Enum.AutomaticSize.Y
+resultsList.ScrollBarThickness = 6
+resultsList.ScrollBarImageColor3 = COLORS.Stroke
+resultsList.Parent = resultsPanel
+
+local resultsListLayout = Instance.new("UIListLayout")
+resultsListLayout.Padding = UDim.new(0, 6)
+resultsListLayout.SortOrder = Enum.SortOrder.LayoutOrder
+resultsListLayout.Parent = resultsList
+
+local rewardFrame = frame(resultsPanel, "Reward", COLORS.PanelLight, 0.1)
+rewardFrame.AnchorPoint = Vector2.new(0.5, 1)
+rewardFrame.Position = UDim2.new(0.5, 0, 1, -28)
+rewardFrame.Size = UDim2.new(1, 0, 0, 96)
+corner(rewardFrame, 12)
+stroke(rewardFrame, COLORS.Gold, 1.5)
+
+local rewardCaption = label(rewardFrame, "Caption", "BOOK ACQUIRED", FONT_BOLD, 12, COLORS.Gold)
+rewardCaption.Size = UDim2.new(1, -40, 0, 18)
+rewardCaption.Position = UDim2.new(0, 20, 0, 10)
+rewardCaption.TextXAlignment = Enum.TextXAlignment.Left
+
+local rewardName = label(rewardFrame, "Name", "-", FONT_BOLD, 20, COLORS.Text)
+rewardName.Size = UDim2.new(0.7, 0, 0, 26)
+rewardName.Position = UDim2.new(0, 20, 0, 30)
+rewardName.TextXAlignment = Enum.TextXAlignment.Left
+rewardName.TextScaled = true
+addTextConstraint(rewardName, 12, 22)
+
+local rewardRarity = label(rewardFrame, "Rarity", "", FONT_BOLD, 12, COLORS.Muted)
+rewardRarity.Size = UDim2.new(0.7, 0, 0, 18)
+rewardRarity.Position = UDim2.new(0, 20, 0, 58)
+rewardRarity.TextXAlignment = Enum.TextXAlignment.Left
+
+local resultsFooter = label(resultsPanel, "Footer", "Returning to the lobby...", FONT, 13, COLORS.Muted)
+resultsFooter.AnchorPoint = Vector2.new(0.5, 1)
+resultsFooter.Position = UDim2.new(0.5, 0, 1, 0)
+resultsFooter.Size = UDim2.new(1, 0, 0, 20)
+
+-- ---------------------------------------------------------------------------
+-- Round intro overlay
+-- ---------------------------------------------------------------------------
+
+local roundIntroOverlay = frame(screenGui, "RoundIntro", COLORS.Background, 0.12)
+roundIntroOverlay.Size = UDim2.fromScale(1, 1)
+roundIntroOverlay.Visible = false
+
+local roundIntroPanel = frame(roundIntroOverlay, "Panel", COLORS.Panel, 0.04)
+roundIntroPanel.AnchorPoint = Vector2.new(0.5, 0.5)
+roundIntroPanel.Position = UDim2.fromScale(0.5, 0.5)
+roundIntroPanel.Size = UDim2.new(0.78, 0, 0, 190)
+addSizeConstraint(roundIntroPanel, Vector2.new(260, 160), Vector2.new(620, 210))
+corner(roundIntroPanel, 20)
+stroke(roundIntroPanel, COLORS.Gold, 2)
+
+local roundIntroTitle = label(roundIntroPanel, "Title", "ROUND 1", FONT_BLACK, 48, COLORS.Gold)
+roundIntroTitle.Size = UDim2.new(1, -32, 0, 76)
+roundIntroTitle.AnchorPoint = Vector2.new(0.5, 0.5)
+roundIntroTitle.Position = UDim2.new(0.5, 0, 0.43, 0)
+roundIntroTitle.TextScaled = true
+addTextConstraint(roundIntroTitle, 30, 52)
+
+local roundIntroSubtitle = label(roundIntroPanel, "Subtitle", "GET READY", FONT_BOLD, 15, COLORS.Muted)
+roundIntroSubtitle.Size = UDim2.new(1, -32, 0, 30)
+roundIntroSubtitle.AnchorPoint = Vector2.new(0.5, 0.5)
+roundIntroSubtitle.Position = UDim2.new(0.5, 0, 0.78, 0)
+roundIntroSubtitle.TextScaled = true
+addTextConstraint(roundIntroSubtitle, 12, 16)
+
+-- ---------------------------------------------------------------------------
+-- Countdown state
+-- ---------------------------------------------------------------------------
+
+local questionDeadline = 0
+local questionDuration = 1
+local resultsDeadline = 0
+local resultsExitDuration = 0.45
+local resultsClosing = false
+local resultsRunId = 0
+local resultsTween = nil
+local RESULTS_CENTER_POSITION = UDim2.fromScale(0.5, 0.5)
+local RESULTS_OFFSCREEN_POSITION = UDim2.fromScale(0.5, 1.5)
+local timeoutHandler = nil
+local hasTimedOut = false
+local answerEnabled = false
+local answerHandler = nil
+
+local function formatTime(seconds)
+	local clamped = math.max(0, seconds)
+	if clamped >= 10 then
+		return string.format("%02d", math.ceil(clamped))
+	end
+	return string.format("%.1f", clamped)
+end
+
+local function slideResultsDown(runId)
+	if runId ~= resultsRunId or resultsClosing or not resultsOverlay.Visible then
+		return
+	end
+
+	resultsClosing = true
+	resultsFooter.Text = "Returning to the lobby..."
+	local tween = TweenService:Create(
+		resultsPanel,
+		TweenInfo.new(resultsExitDuration, Enum.EasingStyle.Quart, Enum.EasingDirection.In),
+		{ Position = RESULTS_OFFSCREEN_POSITION }
+	)
+	resultsTween = tween
+	tween.Completed:Connect(function(playbackState)
+		if playbackState == Enum.PlaybackState.Completed and runId == resultsRunId then
+			resultsOverlay.Visible = false
+			resultsPanel.Position = RESULTS_CENTER_POSITION
+			resultsDeadline = 0
+			resultsClosing = false
+			resultsTween = nil
+		end
+	end)
+	tween:Play()
+end
+
+local function updateCountdowns()
+	local now = workspace:GetServerTimeNow()
+
+	if hud.Visible and questionDeadline > 0 then
+		local remaining = questionDeadline - now
+		local text = formatTime(remaining)
+		if timerLabel.Text ~= text then
+			timerLabel.Text = text
+			timerLabel.TextColor3 = if remaining <= 3 then COLORS.TimerLow else COLORS.Timer
+		end
+
+		local ratio = math.clamp(remaining / questionDuration, 0, 1)
+		timerFill.Size = UDim2.fromScale(ratio, 1)
+		timerFill.BackgroundColor3 = if remaining <= 3 then COLORS.TimerLow else COLORS.Timer
+
+		if remaining <= 0 and not hasTimedOut then
+			hasTimedOut = true
+			timerLabel.Text = "0.0"
+			questionDeadline = 0
+			if answerEnabled and timeoutHandler then
+				timeoutHandler()
+			end
+		end
+	end
+
+	if resultsOverlay.Visible and resultsDeadline > 0 then
+		local remaining = resultsDeadline - now
+		if remaining <= 0 then
+			slideResultsDown(resultsRunId)
+		else
+			local text = string.format("Returning to the lobby in %d...", math.ceil(remaining))
+			if resultsFooter.Text ~= text then
+				resultsFooter.Text = text
+			end
+		end
+	end
+end
+
+RunService.Heartbeat:Connect(updateCountdowns)
+
+-- ---------------------------------------------------------------------------
+-- Answer interaction
+-- ---------------------------------------------------------------------------
+
+local function paintButtons(enabled)
+	trueButton.BackgroundTransparency = if enabled then 0 else 0.55
+	falseButton.BackgroundTransparency = if enabled then 0 else 0.55
+	trueButton.TextTransparency = if enabled then 0 else 0.35
+	falseButton.TextTransparency = if enabled then 0 else 0.35
+end
+
+local function submitAnswer(value)
+	if not answerEnabled or not answerHandler then
+		return
+	end
+	answerEnabled = false
+	paintButtons(false)
+
+	local chosen = if value then trueButton else falseButton
+	local other = if value then falseButton else trueButton
+	TweenService:Create(chosen, TweenInfo.new(0.15), { Size = UDim2.new(0.49, 0, 1.05, 0) }):Play()
+	other.BackgroundTransparency = 0.65
+
+	answerHandler(value)
+end
+
+trueButton.Activated:Connect(function()
+	submitAnswer(true)
+end)
+
+falseButton.Activated:Connect(function()
+	submitAnswer(false)
+end)
+
+-- ---------------------------------------------------------------------------
+-- Public API
+-- ---------------------------------------------------------------------------
+
+function UIController.SetAnswerHandler(handler)
+	answerHandler = handler
+end
+
+function UIController.SetTimeoutHandler(handler)
+	timeoutHandler = handler
+end
+
+function UIController.SetAnswersEnabled(enabled)
+	answerEnabled = enabled
+	paintButtons(enabled)
+end
+
+function UIController.ResetAnswers()
+	answerEnabled = false
+	hasTimedOut = false
+	trueButton.Size = UDim2.new(0.46, 0, 1, 0)
+	falseButton.Size = UDim2.new(0.46, 0, 1, 0)
+	trueButton.BackgroundTransparency = 0
+	falseButton.BackgroundTransparency = 0
+	trueButton.TextTransparency = 0
+	falseButton.TextTransparency = 0
+	paintButtons(false)
+end
+
+function UIController.ShowHud(visible)
+	hud.Visible = visible
+	if not visible then
+		questionDeadline = 0
+	end
+end
+
+function UIController.SetRound(round)
+	roundLabel.Text = `ROUND {round}`
+end
+
+function UIController.ShowRoundIntro(round)
+	roundIntroTitle.Text = `ROUND {round}`
+	roundIntroOverlay.Visible = true
+end
+
+function UIController.HideRoundIntro()
+	roundIntroOverlay.Visible = false
+end
+
+function UIController.SetQuestionCounter(current, total)
+	counterLabel.Text = `Question {current} / {total}`
+end
+
+function UIController.SetQuestion(statement, category)
+	statementLabel.Text = statement or ""
+	categoryLabel.Text = category and string.upper(category) or ""
+end
+
+function UIController.SetQuestionDeadline(deadline, duration)
+	questionDeadline = deadline or 0
+	questionDuration = math.max(duration or 1, 0.1)
+	hasTimedOut = false
+	local remaining = math.max(0, questionDeadline - workspace:GetServerTimeNow())
+	timerLabel.Text = formatTime(remaining)
+	timerLabel.TextColor3 = COLORS.Timer
+	timerFill.Size = UDim2.fromScale(math.clamp(remaining / questionDuration, 0, 1), 1)
+	timerFill.BackgroundColor3 = COLORS.Timer
+end
+
+function UIController.ClearQuestionDeadline()
+	questionDeadline = 0
+	timerLabel.Text = "--"
+	timerFill.Size = UDim2.fromScale(0, 1)
+end
+
+function UIController.SetHealth(health, maxHealth)
+	local hearts = {}
+	for index = 1, maxHealth do
+		table.insert(hearts, if index <= health then "♥" else "♡")
+	end
+	healthValue.Text = table.concat(hearts, " ")
+	healthValue.TextColor3 = if health <= 1 then COLORS.Wrong else COLORS.Text
+end
+
+function UIController.SetScore(score)
+	scoreValue.Text = tostring(score)
+end
+
+function UIController.SetStreak(streak, multiplier)
+	streakValue.Text = string.format("%d  (%.1fx)", streak, multiplier or 1)
+	streakValue.TextColor3 = if (multiplier or 1) > 1 then COLORS.Gold else COLORS.Text
+end
+
+local feedbackToken = 0
+
+function UIController.ShowFeedback(kind, text)
+	feedbackToken += 1
+	local token = feedbackToken
+
+	feedback.Visible = true
+	feedbackLabel.Text = text
+	feedbackLabel.TextColor3 = if kind == "correct" then COLORS.Correct
+		elseif kind == "wrong" then COLORS.Wrong
+		else COLORS.Text
+	feedback.BackgroundTransparency = 0.08
+	feedbackLabel.TextTransparency = 0
+
+	TweenService:Create(feedback, TweenInfo.new(0.15), { BackgroundTransparency = 0.08 }):Play()
+
+	task.delay(2.2, function()
+		if token ~= feedbackToken then
+			return
+		end
+		local tween = TweenService:Create(feedback, TweenInfo.new(0.3), { BackgroundTransparency = 1 })
+		tween:Play()
+		TweenService:Create(feedbackLabel, TweenInfo.new(0.3), { TextTransparency = 1 }):Play()
+		tween.Completed:Wait()
+		if token == feedbackToken then
+			feedback.Visible = false
+		end
+	end)
+end
+
+function UIController.FlashDamage()
+	damageFlash.Visible = true
+	damageFlash.BackgroundTransparency = 0.65
+	local tween = TweenService:Create(damageFlash, TweenInfo.new(0.5, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+		BackgroundTransparency = 1,
+	})
+	tween:Play()
+	tween.Completed:Connect(function()
+		damageFlash.Visible = false
+	end)
+end
+
+-- The mode panel for the platform the player is standing on (ModePanelUpdate).
+-- Only the action button and explicit rejection reasons live here; queue
+-- counts, state and countdown are shown on the floating sign above the pad.
+function UIController.UpdateModePanel(payload)
+	if type(payload) ~= "table" then
+		return
+	end
+
+	lobbyPanelMode = payload.modeId
+	lobbyReady = payload.ready == true
+	lobbyActEnabled = payload.canAct == true
+
+	local text = "READY"
+	local color = COLORS.True
+	local button = payload.button or "STEP_ON_PLATFORM"
+	if button == "UNREADY" then
+		text, color = "UNREADY", COLORS.PanelLight
+	elseif button == "STARTING" then
+		text, color = "STARTING", COLORS.PanelLight
+	elseif button == "FULL" then
+		text, color = "FULL", COLORS.False
+	elseif button == "UNAVAILABLE" then
+		text, color = "UNAVAILABLE", COLORS.PanelLight
+	elseif button == "STEP_ON_PLATFORM" then
+		text, color = "STEP ON A PLATFORM", COLORS.PanelLight
+	elseif button == "SWITCH" then
+		text, color = "SWITCH MODE", COLORS.PanelLight
+	elseif button == "WAIT" then
+		text, color = "WAITING", COLORS.PanelLight
+	end
+
+	lobbyReadyButton.Text = text
+	lobbyReadyButton.BackgroundColor3 = color
+	lobbyReadyButton.BackgroundTransparency = if lobbyActEnabled then 0 else 0.55
+	lobbyReadyButton.TextTransparency = if lobbyActEnabled then 0 else 0.4
+
+	if type(payload.reason) == "string" and #payload.reason > 0 then
+		lobbyReason.Text = payload.reason
+		lobbyReason.TextColor3 = COLORS.Wrong
+		lobbyReason.Visible = true
+	else
+		lobbyReason.Text = ""
+		lobbyReason.Visible = false
+	end
+end
+
+function UIController.UpdateLobbyState(payload)
+	if type(payload) ~= "table" then
+		return
+	end
+	if type(payload.reason) == "string" and #payload.reason > 0 then
+		lobbyReason.Text = payload.reason
+		lobbyReason.TextColor3 = COLORS.Wrong
+		lobbyReason.Visible = true
+	end
+end
+
+function UIController.SetLobbyHandlers(onReadyToggled)
+	lobbyReadyHandler = onReadyToggled
+end
+
+function UIController.SetLobbyVisible(visible)
+	lobbyOverlay.Visible = visible
+	lobbyToggle.Visible = visible
+
+	if visible then
+		lobbyAccent.Visible = true
+		lobbyToggle.Text = "HIDE MENU"
+	end
+end
+
+function UIController.ShowEliminated()
+	eliminatedOverlay.Visible = true
+end
+
+function UIController.HideEliminated()
+	eliminatedOverlay.Visible = false
+end
+
+local function clearResultsRows()
+	for _, child in ipairs(resultsList:GetChildren()) do
+		if child:IsA("Frame") then
+			child:Destroy()
+		end
+	end
+end
+
+local function makeRankRow(entry, isLocalPlayer)
+	local row = frame(resultsList, `Row_{entry.rank}`, COLORS.PanelLight, 0.1)
+	row.Size = UDim2.new(1, -8, 0, 54)
+	row.LayoutOrder = entry.rank
+	corner(row, 10)
+
+	local medalColor = COLORS.Muted
+	if entry.rank == 1 then
+		medalColor = COLORS.Gold
+	elseif entry.rank == 2 then
+		medalColor = Color3.fromRGB(198, 204, 214)
+	elseif entry.rank == 3 then
+		medalColor = Color3.fromRGB(196, 132, 84)
+	end
+
+	local rankLabel = label(row, "Rank", `#{entry.rank}`, FONT_BLACK, 20, medalColor)
+	rankLabel.Size = UDim2.new(0, 70, 1, 0)
+	rankLabel.Position = UDim2.new(0, 8, 0, 0)
+
+	local nameLabel = label(row, "Name", entry.name, FONT_BOLD, 17, if isLocalPlayer then COLORS.Gold else COLORS.Text)
+	nameLabel.Size = UDim2.new(0.5, 0, 0.55, 0)
+	nameLabel.Position = UDim2.new(0, 80, 0, 5)
+	nameLabel.TextXAlignment = Enum.TextXAlignment.Left
+	nameLabel.TextScaled = true
+	addTextConstraint(nameLabel, 11, 18)
+
+	local detailLabel = label(
+		row,
+		"Detail",
+		string.format("%s  •  best streak %d  •  %d correct", entry.status, entry.highestStreak, entry.correctAnswers),
+		FONT,
+		11,
+		COLORS.Muted
+	)
+	detailLabel.Size = UDim2.new(0.5, 0, 0.4, 0)
+	detailLabel.Position = UDim2.new(0, 80, 0.55, 0)
+	detailLabel.TextXAlignment = Enum.TextXAlignment.Left
+
+	local scoreLabel = label(row, "Score", tostring(entry.score), FONT_BOLD, 20, COLORS.Text)
+	scoreLabel.AnchorPoint = Vector2.new(1, 0.5)
+	scoreLabel.Position = UDim2.new(1, -16, 0.5, 0)
+	scoreLabel.Size = UDim2.new(0.2, 0, 0.6, 0)
+	scoreLabel.TextXAlignment = Enum.TextXAlignment.Right
+
+	if isLocalPlayer then
+		stroke(row, COLORS.Gold, 1.5)
+	end
+end
+
+function UIController.ShowResults(payload)
+	clearResultsRows()
+
+	resultsTitle.Text = string.upper(payload.modeLabel or "MATCH") .. " RESULTS"
+	resultsSubtitle.Text = string.format("You placed #%d of %d", payload.yourRank or 0, #(payload.rankings or {}))
+
+	for _, entry in ipairs(payload.rankings or {}) do
+		makeRankRow(entry, entry.userId == localPlayer.UserId)
+	end
+
+	local reward = payload.reward
+	if reward then
+		rewardName.Text = reward.name
+		rewardRarity.Text = string.upper(reward.rarity or "")
+		rewardCaption.Text = "BOOK ACQUIRED"
+		rewardFrame.Visible = true
+	else
+		rewardFrame.Visible = false
+	end
+
+	resultsRunId += 1
+	if resultsTween then
+		resultsTween:Cancel()
+		resultsTween = nil
+	end
+
+	resultsDeadline = tonumber(payload.resultsDeadline) or (workspace:GetServerTimeNow() + 5)
+	resultsExitDuration = math.clamp(tonumber(payload.resultsExitDuration) or 0.45, 0.1, 2)
+	resultsClosing = false
+	resultsPanel.Position = RESULTS_OFFSCREEN_POSITION
+	local remaining = math.max(0, resultsDeadline - workspace:GetServerTimeNow())
+	resultsFooter.Text = string.format("Returning to the lobby in %d...", math.max(1, math.ceil(remaining)))
+	resultsOverlay.Visible = true
+	hud.Visible = false
+	eliminatedOverlay.Visible = false
+	feedback.Visible = false
+
+	resultsTween = TweenService:Create(
+		resultsPanel,
+		TweenInfo.new(resultsExitDuration, Enum.EasingStyle.Quart, Enum.EasingDirection.Out),
+		{ Position = RESULTS_CENTER_POSITION }
+	)
+	resultsTween:Play()
+end
+
+function UIController.HideResults()
+	resultsRunId += 1
+	if resultsTween then
+		resultsTween:Cancel()
+		resultsTween = nil
+	end
+	resultsDeadline = 0
+	resultsClosing = false
+	resultsOverlay.Visible = false
+	resultsPanel.Position = RESULTS_CENTER_POSITION
+end
+
+function UIController.IsResultsVisible()
+	return resultsOverlay.Visible
+end
+
+-- Keeps the answer row from overlapping the question card on short screens.
+local function applyCompactLayout()
+	local viewport = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(1280, 720)
+	local compact = viewport.Y < 520
+
+	if compact then
+		questionCard.Position = UDim2.new(0.5, 0, 0.3, 0)
+		questionCard.Size = UDim2.new(0.94, 0, 0.26, 0)
+		answerRow.Position = UDim2.new(0.5, 0, 0.58, 0)
+		answerRow.Size = UDim2.new(0.94, 0, 0.13, 0)
+		feedback.Position = UDim2.new(0.5, 0, 0.43, 0)
+	else
+		questionCard.Position = UDim2.new(0.5, 0, 0.36, 0)
+		questionCard.Size = UDim2.new(0.92, 0, 0.3, 0)
+		answerRow.Position = UDim2.new(0.5, 0, 0.66, 0)
+		answerRow.Size = UDim2.new(0.92, 0, 0.14, 0)
+		feedback.Position = UDim2.new(0.5, 0, 0.49, 0)
+	end
+end
+
+applyCompactLayout()
+workspace:GetPropertyChangedSignal("CurrentCamera"):Connect(function()
+	local camera = workspace.CurrentCamera
+	if camera then
+		camera:GetPropertyChangedSignal("ViewportSize"):Connect(applyCompactLayout)
+		applyCompactLayout()
+	end
+end)
+
+-- Expose the root so effects can add overlays without duplicating the GUI.
+function UIController.GetScreenGui()
+	return screenGui
+end
+
+return UIController
+]]></ProtectedString>
+					</Properties>
+				</Item>
+			</Item>
+			<Item class="LocalScript" referent="RBX40">
+				<Properties>
+					<string name="Name">GameBootstrap</string>
+					<bool name="Disabled">false</bool>
+					<ProtectedString name="Source"><![CDATA[--[[
+	GameBootstrap
+	Single LocalScript entry point that wires the client controllers in a
+	deterministic order. Controllers live in Controllers/ and Lobby/ as
+	ModuleScripts so they can depend on each other safely.
+]]
+
+local Controllers = script.Parent:WaitForChild("Controllers")
+
+local UIController = require(Controllers:WaitForChild("UIController"))
+local AudioController = require(Controllers:WaitForChild("AudioController"))
+local EffectsController = require(Controllers:WaitForChild("EffectsController"))
+local QuestionController = require(Controllers:WaitForChild("QuestionController"))
+local MatchController = require(Controllers:WaitForChild("MatchController"))
+local LobbyController = require(Controllers:WaitForChild("LobbyController"))
+
+AudioController.Init()
+EffectsController.Init(UIController)
+QuestionController.Init(UIController, AudioController)
+MatchController.Init(UIController, AudioController)
+LobbyController.Init(UIController)
+]]></ProtectedString>
+				</Properties>
+			</Item>
+		</Item>
+	</Item>
+	<Item class="Players" referent="RBX41">
+		<Properties>
+			<string name="Name">Players</string>
+			<bool name="CharacterAutoLoads">true</bool>
+		</Properties>
+	</Item>
+	<Item class="SoundService" referent="RBX42">
+		<Properties>
+			<string name="Name">SoundService</string>
+		</Properties>
+	</Item>
+</roblox>

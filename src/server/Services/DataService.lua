@@ -1,0 +1,271 @@
+--!strict
+--[[
+	DataService
+	Persistent player data through DataStoreService (SDD Â§11.3).
+
+	Safety rules:
+	- a failed load never overwrites stored data with defaults
+	- saves are skipped when the load failed
+	- retries use pcall with backoff
+	- a session cache prevents duplicate requests within one server
+]]
+
+local DataStoreService = game:GetService("DataStoreService")
+local Players = game:GetService("Players")
+
+local STORE_NAME = "TrueOrFalse_PlayerData_v1"
+local RETRIES = 3
+
+local DataService = {}
+
+type Session = {
+	data: any,
+	loaded: boolean,
+	canSave: boolean,
+}
+
+-- DataStoreService:GetDataStore can throw when the place is not published to
+-- the web (the default for a freshly opened .rbxlx) or when API access is
+-- disabled. The game must stay playable in that case, just without saving.
+local storeOk, storeResult = pcall(function()
+	return DataStoreService:GetDataStore(STORE_NAME)
+end)
+
+local store = if storeOk then storeResult else nil
+local sessions: { [number]: Session } = {}
+
+if not store then
+	warn(`[DataService] DataStore unavailable ({storeResult}); statistics will not be saved this session`)
+end
+
+local function emptyStatistics()
+	return {
+		totalMatches = 0,
+		totalWins = 0,
+		totalPodiums = 0,
+		totalQuestionsAnswered = 0,
+		totalCorrectAnswers = 0,
+		highestStreak = 0,
+		totalScore = 0,
+	}
+end
+
+local function defaultData()
+	return {
+		version = 1,
+		-- Casual + battle royale share this aggregate.
+		statistics = emptyStatistics(),
+		-- Ranked keeps its own counters so casual games never affect rank.
+		statisticsRanked = emptyStatistics(),
+		collection = {
+			books = {},
+			equippedBook = nil,
+		},
+	}
+end
+
+-- Forward-compatible migration point. Bump `version` and migrate here.
+local function migrate(data: any)
+	if type(data) ~= "table" then
+		return defaultData()
+	end
+
+	data.version = data.version or 1
+	if type(data.statistics) ~= "table" then
+		data.statistics = emptyStatistics()
+	end
+	if type(data.statisticsRanked) ~= "table" then
+		data.statisticsRanked = emptyStatistics()
+	end
+	if type(data.collection) ~= "table" then
+		data.collection = { books = {}, equippedBook = nil }
+	end
+	if type(data.collection.books) ~= "table" then
+		data.collection.books = {}
+	end
+	return data
+end
+
+-- Conditions that can never succeed by retrying: Studio without "Enable Studio
+-- Access to API Services", or a place that is not published. Retrying only
+-- spams the output window and stalls the player for several seconds.
+local PERMANENT_ERRORS = {
+	"studio access to apis is not allowed",
+	"not published",
+	"studioaccessnotallowed",
+}
+
+local function isPermanentFailure(err: any): boolean
+	local message = string.lower(tostring(err))
+	for _, fragment in PERMANENT_ERRORS do
+		if string.find(message, fragment, 1, true) then
+			return true
+		end
+	end
+	return false
+end
+
+local function loadWithRetry(player: Player)
+	local key = `player_{player.UserId}`
+
+	if not store then
+		return false, defaultData()
+	end
+
+	for attempt = 1, RETRIES do
+		local ok, result = pcall(function()
+			return store:GetAsync(key)
+		end)
+
+		if ok then
+			return true, if result then migrate(result) else defaultData()
+		end
+
+		warn(`[DataService] Load attempt {attempt} failed for {player.Name}: {result}`)
+		if isPermanentFailure(result) then
+			break
+		end
+		task.wait(attempt * 1.5)
+	end
+
+	return false, defaultData()
+end
+
+function DataService.Load(player: Player)
+	if sessions[player.UserId] then
+		return
+	end
+
+	local session: Session = {
+		data = defaultData(),
+		loaded = false,
+		canSave = false,
+	}
+	sessions[player.UserId] = session
+
+	task.spawn(function()
+		local ok, data = loadWithRetry(player)
+
+		-- The player may have left while loading.
+		if not sessions[player.UserId] then
+			return
+		end
+
+		session.data = data
+		session.loaded = true
+		session.canSave = ok
+
+		if not ok then
+			warn(`[DataService] Using temporary data for {player.Name}; saving disabled this session`)
+		end
+	end)
+end
+
+function DataService.Get(player: Player)
+	local session = sessions[player.UserId]
+	if not session then
+		return defaultData()
+	end
+	return session.data
+end
+
+function DataService.IsReady(player: Player): boolean
+	local session = sessions[player.UserId]
+	return session ~= nil and session.loaded
+end
+
+-- Returns the statistics block for the mode that was just played. Ranked gets
+-- its own counters; every other mode shares the general block.
+function DataService.GetStatistics(player: Player, modeId: string?)
+	local session = sessions[player.UserId]
+	if not session then
+		return emptyStatistics()
+	end
+	if modeId == "RankedRace" then
+		return session.data.statisticsRanked
+	end
+	return session.data.statistics
+end
+
+-- Applies one completed match to the player's cached statistics and appends a
+-- reward. Ranked matches use a separate counter so they never mix with casual
+-- or battle-royale games. Saving is deferred to Save().
+function DataService.RecordMatch(player: Player, entry: any, reward: any?, modeId: string?)
+	local session = sessions[player.UserId]
+	if not session then
+		return
+	end
+
+	local stats = if modeId == "RankedRace" then session.data.statisticsRanked else session.data.statistics
+	stats.totalMatches += 1
+	if entry.rank == 1 then
+		stats.totalWins += 1
+	end
+	if entry.rank <= 3 then
+		stats.totalPodiums += 1
+	end
+	stats.totalQuestionsAnswered += entry.correctAnswers + entry.incorrectAnswers + entry.unansweredQuestions
+	stats.totalCorrectAnswers += entry.correctAnswers
+	stats.highestStreak = math.max(stats.highestStreak, entry.highestStreak)
+	stats.totalScore += entry.score
+
+	if reward then
+		table.insert(session.data.collection.books, reward)
+	end
+end
+
+function DataService.Save(player: Player)
+	local session = sessions[player.UserId]
+	if not store or not session or not session.canSave then
+		return
+	end
+
+	local key = `player_{player.UserId}`
+	local payload = session.data
+
+	for attempt = 1, RETRIES do
+		local ok, err = pcall(function()
+			store:SetAsync(key, payload)
+		end)
+
+		if ok then
+			return
+		end
+
+		warn(`[DataService] Save attempt {attempt} failed for {player.Name}: {err}`)
+		task.wait(attempt)
+	end
+
+	warn(`[DataService] Giving up saving {player.Name} this session`)
+end
+
+function DataService.Release(player: Player)
+	DataService.Save(player)
+	sessions[player.UserId] = nil
+end
+
+function DataService.SaveAll()
+	for userId in pairs(sessions) do
+		local player = Players:GetPlayerByUserId(userId)
+		if player then
+			DataService.Save(player)
+		end
+	end
+end
+
+Players.PlayerAdded:Connect(function(player)
+	DataService.Load(player)
+end)
+
+Players.PlayerRemoving:Connect(function(player)
+	task.spawn(function()
+		DataService.Release(player)
+	end)
+end)
+
+-- Load players who were already in the server (e.g. Studio play-test order).
+for _, player in ipairs(Players:GetPlayers()) do
+	DataService.Load(player)
+end
+
+return DataService
