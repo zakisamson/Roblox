@@ -762,7 +762,15 @@ function startDispatchLoop()
 			local modeId, roster = LobbyService.TakeDispatch()
 			if modeId and #roster > 0 then
 				LobbyService.ConfirmDispatch(modeId, roster)
-				local ok = MatchService.RunMatch(modeId, roster)
+				local ok
+				if modeId == "RankedRace" then
+					-- Ranked Race has its own server-authoritative life cycle
+					-- (independent per-player question loops, track, power-ups).
+					local RankedRaceService = require(script.Parent.Parent.RankedRace.RankedRaceService)
+					ok = RankedRaceService.RunMatch(modeId, roster)
+				else
+					ok = MatchService.RunMatch(modeId, roster)
+				end
 				if ok then
 					LobbyService.OnMatchEnd(roster)
 				else

@@ -1,0 +1,117 @@
+--!strict
+--[[
+	RankedRaceConfig
+	Single source of truth for the Ranked Race prototype (PRD §10).
+
+	Every gameplay value used by the race modules lives here. Keep pure math
+	out of this file; RankedRaceMath accepts these values as arguments so the
+	calculation rules stay testable without Roblox Instances.
+]]
+
+local RankedRaceConfig = {}
+
+RankedRaceConfig.Version = "1.0.0"
+
+-- Logical track: 0 is the start, 25 is the finish. One logical unit is one
+-- physical landing node built by RankedRace/MapService.
+RankedRaceConfig.TrackLength = 25
+RankedRaceConfig.SafetyGap = 7
+
+RankedRaceConfig.AnswerTimers = {
+	{ Min = 0, Max = 4, Duration = 7 },
+	{ Min = 5, Max = 9, Duration = 6 },
+	{ Min = 10, Max = 14, Duration = 5 },
+	{ Min = 15, Max = 19, Duration = 4 },
+	{ Min = 20, Max = 24, Duration = 3 },
+}
+
+RankedRaceConfig.Movement = {
+	Correct = 1,
+	WrongEarly = -1,
+	WrongLate = -2,
+	LatePenaltyStart = 16,
+}
+
+RankedRaceConfig.Effects = {
+	SelfBuffModifier = 1,
+	DebuffModifier = -1,
+
+	-- Shared across every player for the whole match, not per player.
+	GlobalDebuffMaxActivations = 3,
+	-- PRD leaves the initial duration open. Change this one value to tune it.
+	GlobalDebuffCooldown = 30,
+
+	-- Prototype economy: charges are granted by the server. No paid products
+	-- are used in this scope. One extra self/targeted charge is granted after
+	-- this many correct answers.
+	StartingCharges = {
+		SelfBuff = 2,
+		TargetedDebuff = 2,
+	},
+	CorrectAnswersPerCharge = 5,
+	MaxPendingDebuffsPerPlayer = 8,
+}
+
+RankedRaceConfig.Platform = {
+	-- Visual warning duration before a logically Unstable node becomes
+	-- Crumbled. Survival is still resolved by the question-based escape rule,
+	-- never by this presentation timer alone.
+	WarningDuration = 3,
+	UnstableEscapeQuestions = 1,
+	RegenerationEnabled = false,
+}
+
+RankedRaceConfig.Match = {
+	StartingDuration = 2.5,
+	QuestionGap = 0.65,
+	ResultsDuration = 6,
+	EliminationLobbyDelay = 2.25,
+	TickInterval = 0.04,
+	PowerupTickInterval = 0.5,
+	-- Safety valve for a prototype server. A race that hits this limit ends
+	-- without a winner instead of leaving the server stuck forever.
+	MaxDuration = 900,
+}
+
+RankedRaceConfig.Security = {
+	AnswerRateLimit = 0.08,
+	PowerupRateLimit = 0.35,
+	RequestIdTTL = 20,
+	MaxStringLength = 64,
+}
+
+RankedRaceConfig.Map = {
+	NodeSize = Vector3.new(9, 1, 9),
+
+	-- Two initial map variants. Both use exactly the same logical nodes,
+	-- movement rules and track length; only geometry placement and palette
+	-- differ. MapService builds one variant at a time and alternates per match.
+	Variants = {
+		{
+			Name = "Gladiator Run",
+			OriginX = 130,
+			StartZ = -125,
+			Spacing = 10,
+			IntactColor = Color3.fromRGB(118, 196, 132),
+			UnstableColor = Color3.fromRGB(232, 170, 72),
+			CrumbledColor = Color3.fromRGB(70, 62, 58),
+			StartColor = Color3.fromRGB(94, 172, 240),
+			FinishColor = Color3.fromRGB(235, 204, 92),
+		},
+		{
+			Name = "Neon Circuit",
+			OriginX = 130,
+			StartZ = 160,
+			Spacing = 10,
+			IntactColor = Color3.fromRGB(104, 210, 226),
+			UnstableColor = Color3.fromRGB(244, 132, 202),
+			CrumbledColor = Color3.fromRGB(58, 45, 72),
+			StartColor = Color3.fromRGB(118, 228, 160),
+			FinishColor = Color3.fromRGB(198, 152, 255),
+		},
+	},
+}
+
+RankedRaceConfig.Logging = true
+
+return RankedRaceConfig

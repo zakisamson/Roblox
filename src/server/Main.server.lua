@@ -29,6 +29,9 @@ MapBuilder.Build()
 local LobbyService = require(script.Parent.Services.LobbyService)
 local MatchService = require(script.Parent.Services.MatchService)
 local DataService = require(script.Parent.Services.DataService)
+local RankedRaceService = require(script.Parent.RankedRace.RankedRaceService)
+
+RankedRaceService.Init()
 
 -- ---------------------------------------------------------------------------
 -- Client intents
@@ -61,6 +64,24 @@ else
 	warn("[Main] SubmitAnswer remote is unavailable; players cannot answer")
 end
 
+local raceSubmitRemote = Net.get("RankedRaceSubmitAnswer")
+if raceSubmitRemote then
+	raceSubmitRemote.OnServerEvent:Connect(function(player, payload)
+		RankedRaceService.HandleSubmit(player, payload)
+	end)
+else
+	warn("[Main] RankedRaceSubmitAnswer remote is unavailable")
+end
+
+local racePowerupRemote = Net.get("RankedRaceUsePowerup")
+if racePowerupRemote then
+	racePowerupRemote.OnServerEvent:Connect(function(player, payload)
+		RankedRaceService.HandleUsePowerup(player, payload)
+	end)
+else
+	warn("[Main] RankedRaceUsePowerup remote is unavailable")
+end
+
 -- ---------------------------------------------------------------------------
 -- Character placement
 -- ---------------------------------------------------------------------------
@@ -68,11 +89,19 @@ end
 local function bindCharacter(player: Player)
 	player.CharacterAdded:Connect(function()
 		task.wait(0.2)
-		MatchService.PlaceCharacter(player)
+		if RankedRaceService.IsParticipant(player) then
+			RankedRaceService.PlaceCharacter(player)
+		else
+			MatchService.PlaceCharacter(player)
+		end
 	end)
 
 	if player.Character then
-		task.spawn(MatchService.PlaceCharacter, player)
+		if RankedRaceService.IsParticipant(player) then
+			task.spawn(RankedRaceService.PlaceCharacter, player)
+		else
+			task.spawn(MatchService.PlaceCharacter, player)
+		end
 	end
 end
 

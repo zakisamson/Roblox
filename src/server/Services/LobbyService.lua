@@ -679,11 +679,29 @@ end
 function LobbyService.OnMatchEnd(roster: { Player })
 	matchRunning = false
 
+	-- The roster snapshot is separate from queue.players, and playerMode is
+	-- cleared at dispatch. Remove every participant explicitly from every
+	-- queue so an old roster entry can never re-enter the next countdown.
 	for _, player in ipairs(roster) do
-		local state = playerState[player.UserId]
-		if state == PlayerState.IN_MATCH or state == PlayerState.LOCKED or state == PlayerState.DISPATCHING then
+		for _, modeId in ipairs(ModeConfig.Order) do
+			local queue = queues[modeId]
+			if queue then
+				for index = #queue.players, 1, -1 do
+					if queue.players[index] == player then
+						table.remove(queue.players, index)
+					end
+				end
+			end
+		end
+
+		playerMode[player.UserId] = nil
+		if
+			playerState[player.UserId] == PlayerState.IN_MATCH
+			or playerState[player.UserId] == PlayerState.LOCKED
+			or playerState[player.UserId] == PlayerState.DISPATCHING
+			or playerState[player.UserId] == PlayerState.READY
+		then
 			playerState[player.UserId] = PlayerState.LOBBY
-			playerMode[player.UserId] = nil
 		end
 		lastPlatform[player.UserId] = nil
 		platformExitAt[player.UserId] = nil
@@ -694,13 +712,12 @@ function LobbyService.OnMatchEnd(roster: { Player })
 		end
 	end
 
-	-- Only the dispatched queue is reset. Other modes keep their READY
-	-- players and can start their countdown now that the server is free.
+	-- Only the dispatched queue enters cooldown. Players who queued for it
+	-- after the roster was locked are preserved for the next countdown.
 	for _, modeId in ipairs(ModeConfig.Order) do
 		local queue = queues[modeId]
 		if queue then
 			if queue.state == QueueState.LOCKED or queue.state == QueueState.DISPATCHING then
-				table.clear(queue.players)
 				queue.lockedRoster = nil
 				queue.deadline = 0
 				queue.full = false

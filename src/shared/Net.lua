@@ -28,6 +28,17 @@ Net.RemoteNames = {
 	-- Additional visual-feedback channel for the sniper sequence. Damage is
 	-- already decided by the server before this event is fired.
 	"SniperEvent",
+	-- Ranked Race (PRD v1.0). The race uses its own lifecycle and payloads so
+	-- the existing round-based modes remain untouched.
+	"RankedRaceLifecycle",
+	"RankedRaceState",
+	"RankedRaceQuestion",
+	"RankedRaceSubmitAnswer",
+	"RankedRaceFeedback",
+	"RankedRacePowerupState",
+	"RankedRaceUsePowerup",
+	"RankedRaceResults",
+	"RankedRaceEvent",
 }
 
 Net.WAIT_TIMEOUT = 15

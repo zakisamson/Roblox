@@ -371,6 +371,17 @@ Net.RemoteNames = {
 	-- Additional visual-feedback channel for the sniper sequence. Damage is
 	-- already decided by the server before this event is fired.
 	"SniperEvent",
+	-- Ranked Race (PRD v1.0). The race uses its own lifecycle and payloads so
+	-- the existing round-based modes remain untouched.
+	"RankedRaceLifecycle",
+	"RankedRaceState",
+	"RankedRaceQuestion",
+	"RankedRaceSubmitAnswer",
+	"RankedRaceFeedback",
+	"RankedRacePowerupState",
+	"RankedRaceUsePowerup",
+	"RankedRaceResults",
+	"RankedRaceEvent",
 }
 
 Net.WAIT_TIMEOUT = 15
@@ -438,6 +449,315 @@ return Net
 				</Properties>
 			</Item>
 			<Item class="ModuleScript" referent="RBX9">
+				<Properties>
+					<string name="Name">RankedRaceConfig</string>
+					<bool name="Disabled">false</bool>
+					<ProtectedString name="Source"><![CDATA[--!strict
+--[[
+	RankedRaceConfig
+	Single source of truth for the Ranked Race prototype (PRD §10).
+
+	Every gameplay value used by the race modules lives here. Keep pure math
+	out of this file; RankedRaceMath accepts these values as arguments so the
+	calculation rules stay testable without Roblox Instances.
+]]
+
+local RankedRaceConfig = {}
+
+RankedRaceConfig.Version = "1.0.0"
+
+-- Logical track: 0 is the start, 25 is the finish. One logical unit is one
+-- physical landing node built by RankedRace/MapService.
+RankedRaceConfig.TrackLength = 25
+RankedRaceConfig.SafetyGap = 7
+
+RankedRaceConfig.AnswerTimers = {
+	{ Min = 0, Max = 4, Duration = 7 },
+	{ Min = 5, Max = 9, Duration = 6 },
+	{ Min = 10, Max = 14, Duration = 5 },
+	{ Min = 15, Max = 19, Duration = 4 },
+	{ Min = 20, Max = 24, Duration = 3 },
+}
+
+RankedRaceConfig.Movement = {
+	Correct = 1,
+	WrongEarly = -1,
+	WrongLate = -2,
+	LatePenaltyStart = 16,
+}
+
+RankedRaceConfig.Effects = {
+	SelfBuffModifier = 1,
+	DebuffModifier = -1,
+
+	-- Shared across every player for the whole match, not per player.
+	GlobalDebuffMaxActivations = 3,
+	-- PRD leaves the initial duration open. Change this one value to tune it.
+	GlobalDebuffCooldown = 30,
+
+	-- Prototype economy: charges are granted by the server. No paid products
+	-- are used in this scope. One extra self/targeted charge is granted after
+	-- this many correct answers.
+	StartingCharges = {
+		SelfBuff = 2,
+		TargetedDebuff = 2,
+	},
+	CorrectAnswersPerCharge = 5,
+	MaxPendingDebuffsPerPlayer = 8,
+}
+
+RankedRaceConfig.Platform = {
+	-- Visual warning duration before a logically Unstable node becomes
+	-- Crumbled. Survival is still resolved by the question-based escape rule,
+	-- never by this presentation timer alone.
+	WarningDuration = 3,
+	UnstableEscapeQuestions = 1,
+	RegenerationEnabled = false,
+}
+
+RankedRaceConfig.Match = {
+	StartingDuration = 2.5,
+	QuestionGap = 0.65,
+	ResultsDuration = 6,
+	EliminationLobbyDelay = 2.25,
+	TickInterval = 0.04,
+	PowerupTickInterval = 0.5,
+	-- Safety valve for a prototype server. A race that hits this limit ends
+	-- without a winner instead of leaving the server stuck forever.
+	MaxDuration = 900,
+}
+
+RankedRaceConfig.Security = {
+	AnswerRateLimit = 0.08,
+	PowerupRateLimit = 0.35,
+	RequestIdTTL = 20,
+	MaxStringLength = 64,
+}
+
+RankedRaceConfig.Map = {
+	NodeSize = Vector3.new(9, 1, 9),
+
+	-- Two initial map variants. Both use exactly the same logical nodes,
+	-- movement rules and track length; only geometry placement and palette
+	-- differ. MapService builds one variant at a time and alternates per match.
+	Variants = {
+		{
+			Name = "Gladiator Run",
+			OriginX = 130,
+			StartZ = -125,
+			Spacing = 10,
+			IntactColor = Color3.fromRGB(118, 196, 132),
+			UnstableColor = Color3.fromRGB(232, 170, 72),
+			CrumbledColor = Color3.fromRGB(70, 62, 58),
+			StartColor = Color3.fromRGB(94, 172, 240),
+			FinishColor = Color3.fromRGB(235, 204, 92),
+		},
+		{
+			Name = "Neon Circuit",
+			OriginX = 130,
+			StartZ = 160,
+			Spacing = 10,
+			IntactColor = Color3.fromRGB(104, 210, 226),
+			UnstableColor = Color3.fromRGB(244, 132, 202),
+			CrumbledColor = Color3.fromRGB(58, 45, 72),
+			StartColor = Color3.fromRGB(118, 228, 160),
+			FinishColor = Color3.fromRGB(198, 152, 255),
+		},
+	},
+}
+
+RankedRaceConfig.Logging = true
+
+return RankedRaceConfig
+]]></ProtectedString>
+				</Properties>
+			</Item>
+			<Item class="ModuleScript" referent="RBX10">
+				<Properties>
+					<string name="Name">RankedRaceMath</string>
+					<bool name="Disabled">false</bool>
+					<ProtectedString name="Source"><![CDATA[--!strict
+--[[
+	RankedRaceMath
+	Pure calculation rules for Ranked Race. No Roblox services, Instances,
+	timers or state are used here, which keeps the rules independently
+	testable.
+]]
+
+local RankedRaceMath = {}
+
+export type TimerTier = {
+	Min: number,
+	Max: number,
+	Duration: number,
+}
+
+export type MovementConfig = {
+	Correct: number,
+	WrongEarly: number,
+	WrongLate: number,
+	LatePenaltyStart: number,
+}
+
+export type EffectEvent = {
+	id: string?,
+	kind: string?,
+	modifier: number,
+	sourceUserId: number?,
+	createdAt: number?,
+}
+
+function RankedRaceMath.ClampPosition(position: number, trackLength: number): number
+	return math.clamp(math.floor(position + 0.5), 0, trackLength)
+end
+
+function RankedRaceMath.TimerTierFor(position: number, tiers: { TimerTier }): TimerTier?
+	for _, tier in ipairs(tiers) do
+		if position >= tier.Min and position <= tier.Max then
+			return tier
+		end
+	end
+	return nil
+end
+
+function RankedRaceMath.TimerDurationFor(position: number, tiers: { TimerTier }, fallback: number?): number
+	local tier = RankedRaceMath.TimerTierFor(position, tiers)
+	if tier then
+		return tier.Duration
+	end
+	return fallback or 0
+end
+
+-- A question captures whether it started in the late penalty zone. This is
+-- why the result never depends on the position at answer/submission time.
+function RankedRaceMath.IsLatePenaltyPosition(position: number, movement: MovementConfig): boolean
+	return position >= movement.LatePenaltyStart
+end
+
+function RankedRaceMath.BaseMovement(isCorrect: boolean, penaltyZoneLate: boolean, movement: MovementConfig): number
+	if isCorrect then
+		return movement.Correct
+	end
+	if penaltyZoneLate then
+		return movement.WrongLate
+	end
+	return movement.WrongEarly
+end
+
+function RankedRaceMath.SumModifiers(effects: { EffectEvent }): number
+	local total = 0
+	for _, effect in ipairs(effects) do
+		total += effect.modifier or 0
+	end
+	return total
+end
+
+function RankedRaceMath.FinalMovement(baseMovement: number, modifier: number): number
+	return baseMovement + modifier
+end
+
+function RankedRaceMath.DestructionThreshold(globalProgressPeak: number, safetyGap: number): number
+	return math.max(0, globalProgressPeak - safetyGap)
+end
+
+-- "Behind the threshold" is a strict comparison: positions 0 .. threshold-1
+-- are eligible. The threshold position itself remains safe.
+function RankedRaceMath.IsBehindThreshold(position: number, threshold: number): boolean
+	return position >= 0 and position < threshold
+end
+
+function RankedRaceMath.NextPosition(position: number, movement: number, trackLength: number): number
+	return RankedRaceMath.ClampPosition(position + movement, trackLength)
+end
+
+function RankedRaceMath.NetModifier(selfBuffActive: boolean, debuffEvents: number, selfModifier: number, debuffModifier: number): number
+	local total = if selfBuffActive then selfModifier else 0
+	total += math.max(0, debuffEvents) * debuffModifier
+	return total
+end
+
+export type LandingResolution = {
+	eliminated: boolean,
+	escapeRequired: boolean,
+	escapeCleared: boolean,
+	escapeQuestionsRemaining: number,
+	reachedFinish: boolean,
+	reason: string?,
+}-- Pure landing/escape rule (PRD §6.5 / §7.1). A player who already has an
+-- escape requirement must land on Intact; merely landing on another Unstable
+-- node is not an escape.
+function RankedRaceMath.ResolveLanding(
+	hadEscapeRequirement: boolean,
+	landingState: string,
+	targetPosition: number,
+	trackLength: number,
+	escapeOpportunities: number?
+): LandingResolution
+	local opportunities = math.max(1, escapeOpportunities or 1)
+
+	if landingState == "Crumbled" then
+		return {
+			eliminated = true,
+			escapeRequired = false,
+			escapeCleared = false,
+			escapeQuestionsRemaining = 0,
+			reachedFinish = false,
+			reason = "CRUMBLED",
+		}
+	end
+
+	if hadEscapeRequirement and landingState ~= "Intact" then
+		-- Configurable grace: with N opportunities, landing on Unstable while
+		-- N > 1 consumes one opportunity and survives. The baseline N = 1 is
+		-- eliminated on the first failed escape.
+		if landingState == "Unstable" and opportunities > 1 then
+			return {
+				eliminated = false,
+				escapeRequired = true,
+				escapeCleared = false,
+				escapeQuestionsRemaining = opportunities - 1,
+				reachedFinish = false,
+				reason = nil,
+			}
+		end
+		return {
+			eliminated = true,
+			escapeRequired = false,
+			escapeCleared = false,
+			escapeQuestionsRemaining = 0,
+			reachedFinish = false,
+			reason = "ESCAPE_FAILED",
+		}
+	end
+
+	local intact = landingState == "Intact"
+	return {
+		eliminated = false,
+		escapeRequired = landingState == "Unstable",
+		escapeCleared = hadEscapeRequirement and intact,
+		escapeQuestionsRemaining = if landingState == "Unstable" then opportunities else 0,
+		reachedFinish = intact and targetPosition >= trackLength,
+		reason = nil,
+	}
+end
+
+-- Match-end rule for Last Player Standing / no winner. First-to-finish is
+-- claimed directly by the finish path and never passes through this helper.
+function RankedRaceMath.MatchEndCondition(remainingRacing: number, initialPlayers: number): string?
+	if remainingRacing <= 0 then
+		return "NO_WINNER"
+	end
+	if initialPlayers > 1 and remainingRacing == 1 then
+		return "LAST_PLAYER_STANDING"
+	end
+	return nil
+end
+
+return RankedRaceMath
+]]></ProtectedString>
+				</Properties>
+			</Item>
+			<Item class="ModuleScript" referent="RBX11">
 				<Properties>
 					<string name="Name">RoundConfig</string>
 					<bool name="Disabled">false</bool>
@@ -512,7 +832,7 @@ return RoundConfig
 ]]></ProtectedString>
 				</Properties>
 			</Item>
-			<Item class="ModuleScript" referent="RBX10">
+			<Item class="ModuleScript" referent="RBX12">
 				<Properties>
 					<string name="Name">ThemeConfig</string>
 					<bool name="Disabled">false</bool>
@@ -559,7 +879,7 @@ return ThemeConfig
 ]]></ProtectedString>
 				</Properties>
 			</Item>
-			<Item class="ModuleScript" referent="RBX11">
+			<Item class="ModuleScript" referent="RBX13">
 				<Properties>
 					<string name="Name">Types</string>
 					<bool name="Disabled">false</bool>
@@ -661,19 +981,23 @@ return {}
 			</Item>
 		</Item>
 	</Item>
-	<Item class="ServerScriptService" referent="RBX12">
+	<Item class="ServerScriptService" referent="RBX14">
 		<Properties>
 			<string name="Name">ServerScriptService</string>
 		</Properties>
-		<Item class="Folder" referent="RBX13">
+		<Item class="Folder" referent="RBX15">
 			<Properties>
-				<string name="Name">Data</string>
+				<string name="Name">Server</string>
 			</Properties>
-			<Item class="ModuleScript" referent="RBX14">
+			<Item class="Folder" referent="RBX16">
 				<Properties>
-					<string name="Name">Books</string>
-					<bool name="Disabled">false</bool>
-					<ProtectedString name="Source"><![CDATA[--!strict
+					<string name="Name">Data</string>
+				</Properties>
+				<Item class="ModuleScript" referent="RBX17">
+					<Properties>
+						<string name="Name">Books</string>
+						<bool name="Disabled">false</bool>
+						<ProtectedString name="Source"><![CDATA[--!strict
 --[[
 	Books (SERVER-ONLY)
 	MVP Book reward catalogue (SDD §12). Visual assets are intentionally not
@@ -708,13 +1032,13 @@ local Books = {
 
 return Books
 ]]></ProtectedString>
-				</Properties>
-			</Item>
-			<Item class="ModuleScript" referent="RBX15">
-				<Properties>
-					<string name="Name">QuestionBank</string>
-					<bool name="Disabled">false</bool>
-					<ProtectedString name="Source"><![CDATA[--!strict
+					</Properties>
+				</Item>
+				<Item class="ModuleScript" referent="RBX18">
+					<Properties>
+						<string name="Name">QuestionBank</string>
+						<bool name="Disabled">false</bool>
+						<ProtectedString name="Source"><![CDATA[--!strict
 --[[
 	QuestionBank (SERVER-ONLY)
 	Central question storage (SDD §3).
@@ -844,18 +1168,2358 @@ local QuestionBank: { Question } = {
 
 return QuestionBank
 ]]></ProtectedString>
-				</Properties>
+					</Properties>
+				</Item>
 			</Item>
-		</Item>
-		<Item class="Folder" referent="RBX16">
-			<Properties>
-				<string name="Name">Services</string>
-			</Properties>
-			<Item class="ModuleScript" referent="RBX17">
+			<Item class="Folder" referent="RBX19">
 				<Properties>
-					<string name="Name">AnalyticsService</string>
-					<bool name="Disabled">false</bool>
-					<ProtectedString name="Source"><![CDATA[--!strict
+					<string name="Name">RankedRace</string>
+				</Properties>
+				<Item class="ModuleScript" referent="RBX20">
+					<Properties>
+						<string name="Name">EffectService</string>
+						<bool name="Disabled">false</bool>
+						<ProtectedString name="Source"><![CDATA[--!strict
+--[[
+	RankedRace/EffectService
+	Owns per-player effect queues, per-player power-up charges, and the single
+	server-wide Global Debuff charge/cooldown counter.
+
+	RaceService decides eligibility. This module only stores accepted effects,
+	hands them out one event at a time, and enforces the shared counter.
+]]
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Workspace = game:GetService("Workspace")
+
+local Config = require(ReplicatedStorage.Shared.RankedRaceConfig)
+
+local EffectService = {}
+
+type EffectEvent = {
+	id: string,
+	kind: string,
+	modifier: number,
+	sourceUserId: number?,
+	createdAt: number,
+}
+
+type PlayerEffects = {
+	pendingSelf: { EffectEvent },
+	pendingDebuff: { EffectEvent },
+	charges: {
+		SelfBuff: number,
+		TargetedDebuff: number,
+	},
+}
+
+local effects: { [number]: PlayerEffects } = {}
+local globalCharges = Config.Effects.GlobalDebuffMaxActivations
+local globalCooldownEndsAt = 0
+local effectSequence = 0
+
+local function now(): number
+	return Workspace:GetServerTimeNow()
+end
+
+local function newEvent(kind: string, modifier: number, sourceUserId: number?): EffectEvent
+	effectSequence += 1
+	return {
+		id = string.format("FX-%d-%d", os.time(), effectSequence),
+		kind = kind,
+		modifier = modifier,
+		sourceUserId = sourceUserId,
+		createdAt = now(),
+	}
+end
+
+local function ensure(userId: number): PlayerEffects
+	local record = effects[userId]
+	if not record then
+		record = {
+			pendingSelf = {},
+			pendingDebuff = {},
+			charges = {
+				SelfBuff = Config.Effects.StartingCharges.SelfBuff,
+				TargetedDebuff = Config.Effects.StartingCharges.TargetedDebuff,
+			},
+		}
+		effects[userId] = record
+	end
+	return record
+end
+
+function EffectService.Reset(userIds: { number })
+	table.clear(effects)
+	globalCharges = Config.Effects.GlobalDebuffMaxActivations
+	globalCooldownEndsAt = 0
+	effectSequence = 0
+	for _, userId in ipairs(userIds) do
+		ensure(userId)
+	end
+end
+
+function EffectService.AddPlayer(userId: number)
+	ensure(userId)
+end
+
+function EffectService.RemovePlayer(userId: number)
+	effects[userId] = nil
+end
+
+function EffectService.GetCharges(userId: number)
+	return ensure(userId).charges
+end
+
+function EffectService.GrantCharge(userId: number, kind: string, amount: number?)
+	local charges = ensure(userId).charges
+	if kind == "SelfBuff" then
+		charges.SelfBuff += amount or 1
+	elseif kind == "TargetedDebuff" then
+		charges.TargetedDebuff += amount or 1
+	end
+	return charges
+end
+
+function EffectService.ConsumeCharge(userId: number, kind: string): boolean
+	local charges = ensure(userId).charges
+	if kind == "SelfBuff" then
+		if charges.SelfBuff <= 0 then
+			return false
+		end
+		charges.SelfBuff -= 1
+		return true
+	end
+	if kind == "TargetedDebuff" then
+		if charges.TargetedDebuff <= 0 then
+			return false
+		end
+		charges.TargetedDebuff -= 1
+		return true
+	end
+	return false
+end
+
+function EffectService.QueueSelf(userId: number, sourceUserId: number): EffectEvent
+	local event = newEvent("SelfBuff", Config.Effects.SelfBuffModifier, sourceUserId)
+	table.insert(ensure(userId).pendingSelf, event)
+	return event
+end
+
+function EffectService.QueueDebuff(userId: number, kind: string, sourceUserId: number?): EffectEvent?
+	local record = ensure(userId)
+	if #record.pendingDebuff >= Config.Effects.MaxPendingDebuffsPerPlayer then
+		return nil
+	end
+	local event = newEvent(kind, Config.Effects.DebuffModifier, sourceUserId)
+	table.insert(record.pendingDebuff, event)
+	return event
+end
+
+function EffectService.TakeSelf(userId: number): EffectEvent?
+	local record = ensure(userId)
+	if #record.pendingSelf == 0 then
+		return nil
+	end
+	return table.remove(record.pendingSelf, 1)
+end
+
+function EffectService.TakeDebuff(userId: number): EffectEvent?
+	local record = ensure(userId)
+	if #record.pendingDebuff == 0 then
+		return nil
+	end
+	return table.remove(record.pendingDebuff, 1)
+end
+
+-- When a power-up is activated while a question is already active, the event
+-- may be attached to that question immediately. These helpers remove the
+-- just-queued event without disturbing older pending activations.
+function EffectService.TakeSpecificSelf(userId: number, eventId: string): EffectEvent?
+	local record = ensure(userId)
+	for index, event in ipairs(record.pendingSelf) do
+		if event.id == eventId then
+			return table.remove(record.pendingSelf, index)
+		end
+	end
+	return nil
+end
+
+function EffectService.TakeSpecificDebuff(userId: number, eventId: string): EffectEvent?
+	local record = ensure(userId)
+	for index, event in ipairs(record.pendingDebuff) do
+		if event.id == eventId then
+			return table.remove(record.pendingDebuff, index)
+		end
+	end
+	return nil
+end
+
+function EffectService.CanQueueDebuff(userId: number): boolean
+	return #ensure(userId).pendingDebuff < Config.Effects.MaxPendingDebuffsPerPlayer
+end
+
+function EffectService.PendingCounts(userId: number): { self: number, debuff: number }
+	local record = ensure(userId)
+	return {
+		self = #record.pendingSelf,
+		debuff = #record.pendingDebuff,
+	}
+end
+
+function EffectService.Purge(userId: number)
+	local record = effects[userId]
+	if not record then
+		return
+	end
+	table.clear(record.pendingSelf)
+	table.clear(record.pendingDebuff)
+end
+
+function EffectService.GlobalSnapshot()
+	return {
+		charges = globalCharges,
+		maxCharges = Config.Effects.GlobalDebuffMaxActivations,
+		cooldownEndsAt = globalCooldownEndsAt,
+		inCooldown = globalCooldownEndsAt > 0 and now() < globalCooldownEndsAt,
+	}
+end
+
+-- Called only after RaceService has confirmed at least one eligible opponent.
+function EffectService.TryConsumeGlobal(): (boolean, string?)
+	if globalCooldownEndsAt > 0 and now() < globalCooldownEndsAt then
+		return false, "GLOBAL_COOLDOWN"
+	end
+	if globalCharges <= 0 then
+		return false, "NO_GLOBAL_CHARGES"
+	end
+
+	globalCharges -= 1
+	if globalCharges <= 0 then
+		local cooldown = Config.Effects.GlobalDebuffCooldown
+		if type(cooldown) ~= "number" or cooldown < 0 then
+			cooldown = 30
+		end
+		globalCooldownEndsAt = now() + cooldown
+	end
+	return true, nil
+end
+
+-- Restores the shared counter after the configured cooldown. Returns true
+-- when a reset happened so RaceService can republish the power-up snapshot.
+function EffectService.TickGlobal(): boolean
+	if globalCharges > 0 or globalCooldownEndsAt <= 0 then
+		return false
+	end
+	if now() < globalCooldownEndsAt then
+		return false
+	end
+	globalCharges = Config.Effects.GlobalDebuffMaxActivations
+	globalCooldownEndsAt = 0
+	return true
+end
+
+function EffectService.GlobalCooldownRemaining(): number
+	return math.max(0, globalCooldownEndsAt - now())
+end
+
+return EffectService
+]]></ProtectedString>
+					</Properties>
+				</Item>
+				<Item class="ModuleScript" referent="RBX21">
+					<Properties>
+						<string name="Name">MapService</string>
+						<bool name="Disabled">false</bool>
+						<ProtectedString name="Source"><![CDATA[--!strict
+--[[
+	RankedRace/MapService
+	Builds and owns the authoritative 0..25 logical track.
+
+	The physical nodes are presentation + collision only. Gameplay always reads
+	`states[position]` from this server module, so a client that has not played
+	a crumble animation cannot disagree with the server about a landing.
+]]
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local TweenService = game:GetService("TweenService")
+local Workspace = game:GetService("Workspace")
+
+local Config = require(ReplicatedStorage.Shared.RankedRaceConfig)
+local Math = require(ReplicatedStorage.Shared.RankedRaceMath)
+
+local MapService = {}
+
+type PlatformState = "Intact" | "Unstable" | "Crumbled"
+
+local folder: Folder? = nil
+local nodes: { [number]: BasePart } = {}
+local states: { [number]: PlatformState } = {}
+local warningLabels: { [number]: TextLabel } = {}
+local lights: { [number]: PointLight } = {}
+local tweens: { [number]: Tween } = {}
+local generations: { [number]: number } = {}
+local destructionThreshold = 0
+local globalPeak = 0
+local trackGeneration = 0
+local stateChangedCallback: ((number, string) -> ())? = nil
+local activeVariantIndex = 1
+
+local function variant(): any
+	local variants = Config.Map.Variants
+	return variants[activeVariantIndex] or variants[1]
+end
+
+local function log(message: string)
+	if Config.Logging then
+		print(`[RankedRace/Map] {message}`)
+	end
+end
+
+local function makePart(props: { [string]: any }, parent: Instance): Part
+	local part = Instance.new("Part")
+	part.Anchored = true
+	part.CanCollide = true
+	part.TopSurface = Enum.SurfaceType.Smooth
+	part.BottomSurface = Enum.SurfaceType.Smooth
+	for key, value in pairs(props) do
+		(part :: any)[key] = value
+	end
+	part.Parent = parent
+	return part
+end
+
+local function nodeCFrame(position: number): CFrame
+	local map = variant()
+	local z = map.StartZ + position * map.Spacing
+	return CFrame.new(Vector3.new(map.OriginX, 0, z))
+end
+
+local function addNodeLabel(part: BasePart, position: number)
+	local billboard = Instance.new("BillboardGui")
+	billboard.Name = "NodeInfo"
+	billboard.Size = UDim2.fromOffset(86, 38)
+	billboard.StudsOffsetWorldSpace = Vector3.new(0, 3.2, 0)
+	billboard.AlwaysOnTop = false
+	billboard.MaxDistance = 120
+	billboard.Parent = part
+
+	local warning = Instance.new("TextLabel")
+	warning.Name = "Warning"
+	warning.Size = UDim2.fromScale(1, 1)
+	warning.BackgroundTransparency = 1
+	warning.Font = Enum.Font.GothamBlack
+	warning.Text = "UNSTABLE"
+	warning.TextColor3 = variant().UnstableColor
+	warning.TextScaled = true
+	warning.Visible = false
+	warning.Parent = billboard
+	warningLabels[position] = warning
+
+	if position == 0 or position == Config.TrackLength or position % 5 == 0 then
+		local label = Instance.new("TextLabel")
+		label.Name = "Progress"
+		label.Size = UDim2.fromScale(1, 0.55)
+		label.Position = UDim2.fromScale(0, 0.45)
+		label.BackgroundTransparency = 1
+		label.Font = Enum.Font.GothamBold
+		label.Text = if position == Config.TrackLength
+			then "FINISH"
+			elseif position == 0 then "START"
+			else tostring(position)
+		label.TextColor3 = Color3.fromRGB(245, 247, 250)
+		label.TextStrokeTransparency = 0.35
+		label.TextScaled = true
+		label.Parent = billboard
+	end
+end
+
+local function buildFinishGate(parent: Instance)
+	local finish = Config.TrackLength
+	local center = nodeCFrame(finish)
+	for side = -1, 1, 2 do
+		makePart({
+			Name = "FinishPillar",
+			Size = Vector3.new(1, 14, 1),
+			CFrame = center * CFrame.new(side * 6, 7, 0),
+			Color = variant().FinishColor,
+			Material = Enum.Material.Neon,
+			CanCollide = false,
+		}, parent)
+	end
+	makePart({
+		Name = "FinishBeam",
+		Size = Vector3.new(13, 1.6, 1),
+		CFrame = center * CFrame.new(0, 13.5, 0),
+		Color = variant().FinishColor,
+		Material = Enum.Material.Neon,
+		CanCollide = false,
+	}, parent)
+end
+
+function MapService.EnsureBuilt()
+	if folder and folder.Parent and nodes[0] then
+		return
+	end
+
+	local old = Workspace:FindFirstChild("RankedRaceTrack")
+	if old then
+		old:Destroy()
+	end
+
+	local track = Instance.new("Folder")
+	track.Name = "RankedRaceTrack"
+	track.Parent = Workspace
+	folder = track
+
+	table.clear(nodes)
+	table.clear(states)
+	table.clear(warningLabels)
+	table.clear(lights)
+	table.clear(tweens)
+	table.clear(generations)
+
+	for position = 0, Config.TrackLength do
+		local palette = variant()
+		local color = if position == 0
+			then palette.StartColor
+			elseif position == Config.TrackLength then palette.FinishColor
+			else palette.IntactColor
+		local part = makePart({
+			Name = string.format("Node_%02d", position),
+			Size = Config.Map.NodeSize,
+			CFrame = nodeCFrame(position),
+			Color = color,
+			Material = if position == Config.TrackLength then Enum.Material.Neon else Enum.Material.SmoothPlastic,
+		}, track)
+		part:SetAttribute("ProgressPosition", position)
+		nodes[position] = part
+		states[position] = "Intact"
+
+		local light = Instance.new("PointLight")
+		light.Name = "WarningLight"
+		light.Brightness = 0
+		light.Range = 16
+		light.Color = palette.UnstableColor
+		light.Parent = part
+		lights[position] = light
+
+		addNodeLabel(part, position)
+	end
+
+	buildFinishGate(track)
+	log(`built {variant().Name} with {Config.TrackLength + 1} landing nodes`)
+end
+
+function MapService.SelectVariant(index: number)
+	local variants = Config.Map.Variants
+	if #variants == 0 then
+		return
+	end
+	local nextIndex = ((math.floor(index) - 1) % #variants) + 1
+	if nextIndex == activeVariantIndex and folder and folder.Parent and nodes[0] then
+		return
+	end
+
+	activeVariantIndex = nextIndex
+	trackGeneration += 1
+	if folder then
+		folder:Destroy()
+		folder = nil
+	end
+	table.clear(nodes)
+	table.clear(states)
+	table.clear(warningLabels)
+	table.clear(lights)
+	table.clear(tweens)
+	table.clear(generations)
+	MapService.EnsureBuilt()
+end
+
+function MapService.Reset()
+	MapService.EnsureBuilt()
+	trackGeneration += 1
+	destructionThreshold = 0
+	globalPeak = 0
+
+	for position = 0, Config.TrackLength do
+		local part = nodes[position]
+		local palette = variant()
+		local tween = tweens[position]
+		if tween then
+			tween:Cancel()
+			tweens[position] = nil
+		end
+
+		states[position] = "Intact"
+		generations[position] = trackGeneration
+
+		if part then
+			part.CanCollide = true
+			part.Transparency = 0
+			part.Size = Config.Map.NodeSize
+			part.CFrame = nodeCFrame(position)
+			part.Color = if position == 0
+				then palette.StartColor
+				elseif position == Config.TrackLength then palette.FinishColor
+				else palette.IntactColor
+			part.Material = if position == Config.TrackLength then Enum.Material.Neon else Enum.Material.SmoothPlastic
+		end
+
+		local light = lights[position]
+		if light then
+			light.Brightness = 0
+		end
+		local warning = warningLabels[position]
+		if warning then
+			warning.Visible = false
+		end
+	end
+
+	log(`reset {variant().Name} to Intact`)
+end
+
+local function setState(position: number, nextState: PlatformState)
+	local current = states[position]
+	if current == nextState then
+		return
+	end
+
+	-- Allowed transition is strictly one-way.
+	if current == "Crumbled" then
+		return
+	end
+	if current == "Unstable" and nextState == "Intact" then
+		return
+	end
+	if current == "Intact" and nextState == "Crumbled" then
+		-- Allowed logically, but production code always passes through Unstable.
+		warn(`[RankedRace/Map] Node {position} skipped Unstable warning state`)
+	end
+
+	states[position] = nextState
+	local part = nodes[position]
+	if not part then
+		return
+	end
+
+	local previousTween = tweens[position]
+	if previousTween then
+		previousTween:Cancel()
+		tweens[position] = nil
+	end
+
+	local light = lights[position]
+	local warning = warningLabels[position]
+
+	if nextState == "Unstable" then
+		part.CanCollide = true
+		part.Color = variant().UnstableColor
+		part.Transparency = 0.05
+		if light then
+			light.Brightness = 1.1
+		end
+		if warning then
+			warning.Visible = true
+		end
+		local tween = TweenService:Create(
+			part,
+			TweenInfo.new(0.35, Enum.EasingStyle.Sine, Enum.EasingDirection.InOut, -1, true),
+			{ Transparency = 0.22 }
+		)
+		tweens[position] = tween
+		tween:Play()
+		log(`node {position} -> Unstable`)
+	elseif nextState == "Crumbled" then
+		-- Logical state changes immediately. Visual animation may still be
+		-- playing on a client; landing validation always reads `states`.
+		part.CanCollide = false
+		if light then
+			light.Brightness = 0
+		end
+		if warning then
+			warning.Visible = false
+		end
+		local tween = TweenService:Create(
+			part,
+			TweenInfo.new(0.55, Enum.EasingStyle.Quad, Enum.EasingDirection.In),
+			{
+				Transparency = 1,
+				CFrame = part.CFrame * CFrame.new(0, -8, 0),
+				Color = variant().CrumbledColor,
+			}
+		)
+		tweens[position] = tween
+		tween:Play()
+		log(`node {position} -> Crumbled`)
+	end
+
+	if stateChangedCallback then
+		stateChangedCallback(position, nextState)
+	end
+end
+
+local function scheduleCrumble(position: number, generation: number)
+	local duration = math.max(0, Config.Platform.WarningDuration or 3)
+	task.delay(duration, function()
+		if generation ~= trackGeneration then
+			return
+		end
+		if states[position] ~= "Unstable" then
+			return
+		end
+		setState(position, "Crumbled")
+	end)
+end
+
+function MapService.SetProgressPeak(peak: number): number
+	globalPeak = math.max(globalPeak, peak)
+	destructionThreshold = Math.DestructionThreshold(globalPeak, Config.SafetyGap)
+
+	for position = 0, Config.TrackLength do
+		if
+			Math.IsBehindThreshold(position, destructionThreshold)
+			and states[position] == "Intact"
+		then
+			setState(position, "Unstable")
+			generations[position] = trackGeneration
+			scheduleCrumble(position, trackGeneration)
+		end
+	end
+
+	return destructionThreshold
+end
+
+function MapService.GetPlatformState(position: number): PlatformState
+	return states[position] or "Intact"
+end
+
+function MapService.GetThreshold(): number
+	return destructionThreshold
+end
+
+function MapService.GetGlobalPeak(): number
+	return globalPeak
+end
+
+function MapService.GetPlatformArray(): { string }
+	local result = {}
+	for position = 0, Config.TrackLength do
+		result[position + 1] = states[position] or "Intact"
+	end
+	return result
+end
+
+function MapService.GetSpawnCFrame(position: number, slot: number): CFrame
+	local part = nodes[position]
+	if not part then
+		local map = variant()
+		return CFrame.new(map.OriginX, 5, map.StartZ + position * map.Spacing)
+	end
+
+	local column = (slot - 1) % 5
+	local row = math.floor((slot - 1) / 5) % 4
+	local offset = Vector3.new((column - 2) * 1.55, 3.2, (row - 1.5) * 1.45)
+	local base = part.CFrame * CFrame.new(offset)
+	return CFrame.lookAt(base.Position, base.Position + Vector3.new(0, 0, 1))
+end
+
+function MapService.GetNode(position: number): BasePart?
+	return nodes[position]
+end
+
+function MapService.GetTrackOrigin(): Vector3
+	local map = variant()
+	return Vector3.new(map.OriginX, 3.2, map.StartZ)
+end
+
+function MapService.GetVariantIndex(): number
+	return activeVariantIndex
+end
+
+function MapService.GetVariantName(): string
+	return variant().Name
+end
+
+function MapService.OnStateChanged(callback: ((number, string) -> ())?)
+	stateChangedCallback = callback
+end
+
+return MapService
+]]></ProtectedString>
+					</Properties>
+				</Item>
+				<Item class="ModuleScript" referent="RBX22">
+					<Properties>
+						<string name="Name">QuestionService</string>
+						<bool name="Disabled">false</bool>
+						<ProtectedString name="Source"><![CDATA[--!strict
+--[[
+	RankedRace/QuestionService
+	Server-only question picker for one-player-at-a-time race cycles.
+
+	The answer key never leaves this module. RaceService keeps the active
+	question and deadline, while this module only chooses a non-repeating
+	question for each player.
+]]
+
+local QuestionBank = require(script.Parent.Parent.Data.QuestionBank)
+
+local QuestionService = {}
+
+type History = {
+	used: { [string]: boolean },
+	lastQuestionId: string?,
+}
+
+local histories: { [number]: History } = {}
+local sequence = 0
+
+local function historyFor(userId: number): History
+	local history = histories[userId]
+	if not history then
+		history = {
+			used = {},
+			lastQuestionId = nil,
+		}
+		histories[userId] = history
+	end
+	return history
+end
+
+local function enabledQuestions(): { any }
+	local pool = {}
+	for _, question in ipairs(QuestionBank) do
+		if question.enabled then
+			table.insert(pool, question)
+		end
+	end
+	return pool
+end
+
+function QuestionService.Pick(userId: number): any?
+	local history = historyFor(userId)
+	local pool = {}
+
+	for _, question in ipairs(QuestionBank) do
+		if question.enabled and not history.used[question.id] and question.id ~= history.lastQuestionId then
+			table.insert(pool, question)
+		end
+	end
+
+	if #pool == 0 then
+		history.used = {}
+		for _, question in ipairs(QuestionBank) do
+			if question.enabled and question.id ~= history.lastQuestionId then
+				table.insert(pool, question)
+			end
+		end
+	end
+
+	if #pool == 0 then
+		pool = enabledQuestions()
+	end
+
+	if #pool == 0 then
+		warn("[RankedRace/QuestionService] Question bank has no enabled questions")
+		return nil
+	end
+
+	local question = pool[math.random(1, #pool)]
+	history.used[question.id] = true
+	history.lastQuestionId = question.id
+	sequence += 1
+	return question
+end
+
+function QuestionService.ResetPlayer(userId: number)
+	histories[userId] = nil
+end
+
+function QuestionService.ResetAll()
+	table.clear(histories)
+end
+
+function QuestionService.NextSequence(): number
+	sequence += 1
+	return sequence
+end
+
+return QuestionService
+]]></ProtectedString>
+					</Properties>
+				</Item>
+				<Item class="ModuleScript" referent="RBX23">
+					<Properties>
+						<string name="Name">RankedRaceMathTest</string>
+						<bool name="Disabled">false</bool>
+						<ProtectedString name="Source"><![CDATA[--!strict
+--[[
+	RankedRaceMathTest
+	Pure-rule unit tests for Ranked Race (PRD §12).
+	Run in Studio (server command bar):
+
+		require(game.ServerScriptService.Server.RankedRace.RankedRaceMathTest).Run()
+
+	No Instance, networking or player state is touched.
+]]
+
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Math = require(ReplicatedStorage.Shared.RankedRaceMath)
+local Config = require(ReplicatedStorage.Shared.RankedRaceConfig)
+
+local RankedRaceMathTest = {}
+
+function RankedRaceMathTest.Run(): (boolean, { string })
+	local failures = {}
+
+	local function check(name: string, actual: any, expected: any)
+		if actual ~= expected then
+			table.insert(
+				failures,
+				string.format("%s: got %s expected %s", name, tostring(actual), tostring(expected))
+			)
+		end
+	end
+
+	-- Question timers: Q01–Q05, Q11
+	check("Q01", Math.TimerDurationFor(0, Config.AnswerTimers), 7)
+	check("Q02", Math.TimerDurationFor(8, Config.AnswerTimers), 6)
+	check("Q03", Math.TimerDurationFor(13, Config.AnswerTimers), 5)
+	check("Q04", Math.TimerDurationFor(17, Config.AnswerTimers), 4)
+	check("Q05", Math.TimerDurationFor(22, Config.AnswerTimers), 3)
+	check("Q11", Math.TimerDurationFor(15, Config.AnswerTimers), 4)
+
+	-- Movement: M01–M09
+	check("M01", Math.NextPosition(5, Math.BaseMovement(true, false, Config.Movement), 25), 6)
+	check("M02", Math.NextPosition(5, Math.BaseMovement(false, false, Config.Movement), 25), 4)
+	check("M03", Math.NextPosition(15, Math.BaseMovement(false, false, Config.Movement), 25), 14)
+	check("M04", Math.NextPosition(16, Math.BaseMovement(false, true, Config.Movement), 25), 14)
+	check("M05", Math.NextPosition(24, 1, 25), 25)
+	check("M06", Math.NextPosition(0, Math.BaseMovement(false, false, Config.Movement), 25), 0)
+	check("M07", Math.NextPosition(25, 1, 25), 25)
+	check("M08", Math.NextPosition(0, -2, 25), 0)
+	check("M09", Math.BaseMovement(false, true, Config.Movement), -2)
+
+	-- Crumbling thresholds: C01–C03, C13
+	check("C01", Math.DestructionThreshold(8, 7), 1)
+	check("C02", Math.DestructionThreshold(12, 7), 5)
+	check("C03", Math.DestructionThreshold(18, 7), 11)
+	check("C13", Math.DestructionThreshold(18, 5), 13)
+
+	-- Landing/escape: C07–C11, C14
+	local intact = Math.ResolveLanding(false, "Intact", 12, 25)
+	check("C07", intact.eliminated, false)
+	local unstable = Math.ResolveLanding(false, "Unstable", 12, 25)
+	check("C08-survive", unstable.eliminated, false)
+	check("C08-escape", unstable.escapeRequired, true)
+	local escaped = Math.ResolveLanding(true, "Intact", 13, 25)
+	check("C09-survive", escaped.eliminated, false)
+	check("C09-clear", escaped.escapeCleared, true)
+	local failedEscape = Math.ResolveLanding(true, "Unstable", 13, 25)
+	check("C10", failedEscape.eliminated, true)
+	check("C10-reason", failedEscape.reason, "ESCAPE_FAILED")
+	local grace1 = Math.ResolveLanding(false, "Unstable", 12, 25, 2)
+	check("C10-config-1", grace1.escapeQuestionsRemaining, 2)
+	local grace2 = Math.ResolveLanding(true, "Unstable", 13, 25, grace1.escapeQuestionsRemaining)
+	check("C10-config-2-survive", grace2.eliminated, false)
+	check("C10-config-2-remaining", grace2.escapeQuestionsRemaining, 1)
+	local grace3 = Math.ResolveLanding(true, "Unstable", 14, 25, grace2.escapeQuestionsRemaining)
+	check("C10-config-3", grace3.eliminated, true)
+	local crumbled = Math.ResolveLanding(false, "Crumbled", 13, 25)
+	check("C11", crumbled.eliminated, true)
+	check("C11-reason", crumbled.reason, "CRUMBLED")
+	local finish = Math.ResolveLanding(false, "Intact", 25, 25)
+	check("C14-finish", finish.reachedFinish, true)
+	check("C14-eliminated", finish.eliminated, false)
+
+	-- Match end: E07/E08/E12
+	check("E07", Math.MatchEndCondition(1, 2), "LAST_PLAYER_STANDING")
+	check("E08", Math.MatchEndCondition(0, 4), "NO_WINNER")
+	check("E12", Math.MatchEndCondition(0, 1), "NO_WINNER")
+
+	-- Power-up modifier combination: P16
+	check("P16", Math.FinalMovement(1, Math.NetModifier(true, 1, 1, -1)), 1)
+
+	return #failures == 0, failures
+end
+
+return RankedRaceMathTest
+]]></ProtectedString>
+					</Properties>
+				</Item>
+				<Item class="ModuleScript" referent="RBX24">
+					<Properties>
+						<string name="Name">RankedRaceService</string>
+						<bool name="Disabled">false</bool>
+						<ProtectedString name="Source"><![CDATA[--!strict
+--[[
+	RankedRace/RankedRaceService
+	Server-authoritative Ranked Race match (PRD v1.0).
+
+	The service owns:
+		* player race state and independent question cycles,
+		* server deadlines and first-answer validation,
+		* movement, escape requirements, elimination and winner selection,
+		* power-up activation and shared Global Debuff counter,
+		* results and lobby return.
+
+	Clients only send SubmitAnswer / UsePowerup intents. Position, platform
+	state, answer keys, deadlines and winners never come from the client.
+]]
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Workspace = game:GetService("Workspace")
+
+local Config = require(ReplicatedStorage.Shared.RankedRaceConfig)
+local RankedRaceMath = require(ReplicatedStorage.Shared.RankedRaceMath)
+local Net = require(ReplicatedStorage.Shared.Net)
+
+local MapBuilder = require(script.Parent.Parent.MapBuilder)
+local LobbyService = require(script.Parent.Parent.Services.LobbyService)
+local DataService = require(script.Parent.Parent.Services.DataService)
+local RewardService = require(script.Parent.Parent.Services.RewardService)
+local ModeConfig = require(ReplicatedStorage.Shared.ModeConfig)
+
+local MapService = require(script.Parent.MapService)
+local QuestionService = require(script.Parent.QuestionService)
+local EffectService = require(script.Parent.EffectService)
+
+local RankedRaceService = {}
+
+local State = {
+	STARTING = "STARTING",
+	RUNNING = "RUNNING",
+	RESULTS = "RESULTS",
+	DONE = "DONE",
+}
+
+local active = false
+local phase = "WAITING"
+local matchId = ""
+local matchGeneration = 0
+local matchStartedAt = 0
+local matchEnding = false
+local endReason: string? = nil
+local winnerUserId: number? = nil
+local resultsDeadline = 0
+local initialParticipantCount = 0
+
+local raceStates: { [number]: any } = {}
+local raceOrder: { any } = {}
+local participants: { Player } = {}
+
+local answerRate: { [number]: number } = {}
+local powerupRate: { [number]: number } = {}
+local seenRequests: { [number]: { [string]: number } } = {}
+local questionSequence = 0
+local lastThreshold = 0
+
+local finishMatch: (any?, string) -> ()
+local eliminateState: (any, string, string?) -> ()
+
+-- ---------------------------------------------------------------------------
+-- Small helpers
+-- ---------------------------------------------------------------------------
+
+local function now(): number
+	return Workspace:GetServerTimeNow()
+end
+
+local function log(message: string)
+	if Config.Logging then
+		print(`[RankedRace] {message}`)
+	end
+end
+
+local function isString(value: any, maxLength: number?): boolean
+	return type(value) == "string"
+		and #value > 0
+		and #value <= (maxLength or Config.Security.MaxStringLength)
+end
+
+local function send(name: string, player: Player, payload: any)
+	local remote = Net.get(name)
+	if remote then
+		remote:FireClient(player, payload)
+	end
+end
+
+local function broadcast(name: string, payload: any)
+	local remote = Net.get(name)
+	if remote then
+		remote:FireAllClients(payload)
+	end
+end
+
+local function stateOf(player: Player): any?
+	return raceStates[player.UserId]
+end
+
+local function statusRank(status: string): number
+	if status == "Finished" then
+		return 3
+	elseif status == "Racing" then
+		return 2
+	elseif status == "Eliminated" then
+		return 1
+	end
+	return 0
+end
+
+-- ---------------------------------------------------------------------------
+-- Networking snapshots
+-- ---------------------------------------------------------------------------
+
+local function makeRacePayload(): any
+	local playerList = {}
+	for _, state in ipairs(raceOrder) do
+		table.insert(playerList, {
+			userId = state.userId,
+			name = state.name,
+			position = state.position,
+			status = state.status,
+			escapeRequired = state.escapeRequired == true,
+			isWinner = state.userId == winnerUserId,
+			connected = state.player ~= nil,
+		})
+	end
+
+	table.sort(playerList, function(a, b)
+		if a.position ~= b.position then
+			return a.position > b.position
+		end
+		if statusRank(a.status) ~= statusRank(b.status) then
+			return statusRank(a.status) > statusRank(b.status)
+		end
+		return a.userId < b.userId
+	end)
+
+	return {
+		matchId = matchId,
+		phase = phase,
+		serverNow = now(),
+		finishPosition = Config.TrackLength,
+		globalPeak = MapService.GetGlobalPeak(),
+		destructionThreshold = MapService.GetThreshold(),
+		platforms = MapService.GetPlatformArray(),
+		players = playerList,
+		winnerUserId = winnerUserId,
+		endReason = endReason,
+		resultsDeadline = resultsDeadline,
+	}
+end
+
+local function sendRaceState(state: any)
+	if not state or not state.player or not state.player.Parent or state.returned then
+		return
+	end
+	send("RankedRaceState", state.player, makeRacePayload())
+end
+
+local function broadcastRaceState()
+	for _, state in ipairs(raceOrder) do
+		if state.player and state.player.Parent and not state.returned then
+			send("RankedRaceState", state.player, makeRacePayload())
+		end
+	end
+end
+
+local function makePowerupPayload(state: any): any
+	local charges = EffectService.GetCharges(state.userId)
+	local global = EffectService.GlobalSnapshot()
+	local pending = EffectService.PendingCounts(state.userId)
+	local targets = {}
+
+	for _, other in ipairs(raceOrder) do
+		if other ~= state and other.status == "Racing" and other.player and other.player.Parent then
+			table.insert(targets, {
+				userId = other.userId,
+				name = other.name,
+				position = other.position,
+			})
+		end
+	end
+
+	return {
+		selfBuff = charges.SelfBuff,
+		targetedDebuff = charges.TargetedDebuff,
+		globalCharges = global.charges,
+		globalMaxCharges = global.maxCharges,
+		globalCooldownEndsAt = global.cooldownEndsAt,
+		globalCooldownRemaining = EffectService.GlobalCooldownRemaining(),
+		pendingSelf = pending.self,
+		pendingDebuff = pending.debuff,
+		serverNow = now(),
+		targets = targets,
+	}
+end
+
+local function sendPowerupState(state: any)
+	if
+		not state
+		or not state.player
+		or not state.player.Parent
+		or state.returned
+		or state.status ~= "Racing"
+	then
+		return
+	end
+	send("RankedRacePowerupState", state.player, makePowerupPayload(state))
+end
+
+local function broadcastPowerupStates()
+	for _, state in ipairs(raceOrder) do
+		if state.status == "Racing" then
+			sendPowerupState(state)
+		end
+	end
+end
+
+local function sendLifecycle(state: any, eventPhase: string, extra: any?)
+	if not state or not state.player or not state.player.Parent or state.returned then
+		return
+	end
+	local payload = {
+		state = eventPhase,
+		matchId = matchId,
+		mode = "RankedRace",
+		serverNow = now(),
+	}
+	if extra then
+		for key, value in pairs(extra) do
+			payload[key] = value
+		end
+	end
+	send("RankedRaceLifecycle", state.player, payload)
+end
+
+local function broadcastLifecycle(eventPhase: string, extra: any?)
+	for _, state in ipairs(raceOrder) do
+		sendLifecycle(state, eventPhase, extra)
+	end
+end
+
+local function sendEventTo(state: any, payload: any)
+	if state and state.player and state.player.Parent and not state.returned then
+		send("RankedRaceEvent", state.player, payload)
+	end
+end
+
+local function broadcastEvent(payload: any)
+	for _, state in ipairs(raceOrder) do
+		sendEventTo(state, payload)
+	end
+end
+
+-- ---------------------------------------------------------------------------
+-- Character placement
+-- ---------------------------------------------------------------------------
+
+local function waitForCharacter(player: Player, timeout: number): Model?
+	local deadline = os.clock() + timeout
+	while os.clock() < deadline do
+		local character = player.Character
+		if character and character.PrimaryPart then
+			return character
+		end
+		task.wait(0.08)
+	end
+	return player.Character
+end
+
+local function rootOf(character: Model?): BasePart?
+	if not character then
+		return nil
+	end
+	local root = character:FindFirstChild("HumanoidRootPart")
+	if root and root:IsA("BasePart") then
+		return root
+	end
+	if character.PrimaryPart and character.PrimaryPart:IsA("BasePart") then
+		return character.PrimaryPart
+	end
+	return nil
+end
+
+local function humanoidOf(character: Model?): Humanoid?
+	if not character then
+		return nil
+	end
+	return character:FindFirstChildOfClass("Humanoid")
+end
+
+local function lockCharacter(state: any)
+	local player = state.player
+	if not player or not player.Parent then
+		return
+	end
+	task.spawn(function()
+		local character = waitForCharacter(player, 4)
+		if not character then
+			return
+		end
+		if state.returned or (state.status ~= "Racing" and state.status ~= "Finished") then
+			return
+		end
+		local humanoid = humanoidOf(character)
+		if humanoid then
+			humanoid.WalkSpeed = 0
+			humanoid.JumpPower = 0
+			humanoid.UseJumpPower = true
+			humanoid.PlatformStand = false
+		end
+		local root = rootOf(character)
+		if root then
+			root.Anchored = true
+		end
+		local target = MapService.GetSpawnCFrame(state.position, state.slot)
+		character:PivotTo(target)
+		if root then
+			root.CFrame = target
+		end
+		log(string.format(
+			"placed user=%d at node %d (%.1f, %.1f)",
+			state.userId,
+			state.position,
+			target.Position.X,
+			target.Position.Z
+		))
+	end)
+end
+
+local function dropCharacter(state: any)
+	local player = state.player
+	if not player then
+		return
+	end
+	local character = player.Character
+	local root = rootOf(character)
+	if not root then
+		return
+	end
+	root.Anchored = false
+	root.AssemblyLinearVelocity = Vector3.new(0, -55, 0)
+	local humanoid = humanoidOf(character)
+	if humanoid then
+		humanoid.PlatformStand = true
+	end
+end
+
+local function returnToLobby(state: any)
+	local player = state.player
+	if not player or not player.Parent then
+		return
+	end
+	state.returned = true
+
+	local character = waitForCharacter(player, 4)
+	if character then
+		local root = rootOf(character)
+		if root then
+			root.Anchored = false
+		end
+		local humanoid = humanoidOf(character)
+		if humanoid then
+			humanoid.WalkSpeed = 16
+			humanoid.JumpPower = 50
+			humanoid.UseJumpPower = true
+			humanoid.PlatformStand = false
+		end
+		local lobby = MapBuilder.GetLobbySpawn()
+		if lobby then
+			character:PivotTo(lobby.CFrame * CFrame.new(0, 4, 0))
+		end
+	end
+
+	send("RankedRaceLifecycle", player, {
+		state = "EXIT",
+		matchId = matchId,
+		mode = "RankedRace",
+		reason = state.status,
+		serverNow = now(),
+	})
+end
+
+function RankedRaceService.PlaceCharacter(player: Player)
+	local state = stateOf(player)
+	if not active or not state then
+		return
+	end
+
+	if state.status == "Racing" or state.status == "Finished" then
+		lockCharacter(state)
+	elseif state.status == "Eliminated" then
+		local character = player.Character
+		local root = rootOf(character)
+		if root then
+			root.Anchored = false
+		end
+	end
+end
+
+function RankedRaceService.IsParticipant(player: Player): boolean
+	local state = raceStates[player.UserId]
+	return active and state ~= nil and not state.returned
+end
+
+-- ---------------------------------------------------------------------------
+-- Questions
+-- ---------------------------------------------------------------------------
+
+local function effectSummary(effects: { any }): { any }
+	local summary = {}
+	for _, effect in ipairs(effects) do
+		table.insert(summary, {
+			kind = effect.kind,
+			modifier = effect.modifier,
+		})
+	end
+	return summary
+end
+
+local function sendQuestion(state: any, question: any)
+	send("RankedRaceQuestion", state.player, {
+		questionId = question.id,
+		statement = question.statement,
+		category = question.category,
+		position = question.positionAtIssue,
+		duration = question.duration,
+		issuedAt = question.issuedAt,
+		expiresAt = question.expiresAt,
+		escapeRequired = state.escapeRequired == true,
+		modifiers = effectSummary(question.effects),
+		serverNow = now(),
+	})
+end
+
+local function issueQuestion(state: any): any?
+	if phase ~= State.RUNNING or state.status ~= "Racing" then
+		return nil
+	end
+
+	local picked = QuestionService.Pick(state.userId)
+	if not picked then
+		return nil
+	end
+
+	local position = state.position
+	local duration = RankedRaceMath.TimerDurationFor(position, Config.AnswerTimers, 3)
+	if duration <= 0 then
+		duration = 3
+	end
+
+	local issuedAt = now()
+	questionSequence += 1
+	local question = {
+		id = string.format("%s:%d:%d", matchId, state.userId, questionSequence),
+		questionId = picked.id,
+		statement = picked.statement,
+		category = picked.category,
+		correctAnswer = picked.answer,
+		explanation = picked.explanation,
+		positionAtIssue = position,
+		penaltyZoneLate = RankedRaceMath.IsLatePenaltyPosition(position, Config.Movement),
+		issuedAt = issuedAt,
+		expiresAt = issuedAt + duration,
+		duration = duration,
+		status = "Issued",
+		answer = nil,
+		answeredAt = nil,
+		effects = {},
+		selfAttached = false,
+		debuffAttached = false,
+	}
+
+	local selfEvent = EffectService.TakeSelf(state.userId)
+	if selfEvent then
+		question.selfAttached = true
+		table.insert(question.effects, selfEvent)
+	end
+	local debuffEvent = EffectService.TakeDebuff(state.userId)
+	if debuffEvent then
+		question.debuffAttached = true
+		table.insert(question.effects, debuffEvent)
+	end
+
+	state.activeQuestion = question
+	sendQuestion(state, question)
+	log(
+		string.format(
+			"question issued user=%d pos=%d duration=%.2f penaltyLate=%s effects=%d",
+			state.userId,
+			position,
+			duration,
+			tostring(question.penaltyZoneLate),
+			#question.effects
+		)
+	)
+	return question
+end
+
+local function applyCorrectProgress(state: any)
+	state.correct += 1
+	state.correctStreak += 1
+	state.highestStreak = math.max(state.highestStreak, state.correctStreak)
+	state.correctSinceCharge += 1
+
+	if state.correctSinceCharge >= Config.Effects.CorrectAnswersPerCharge then
+		state.correctSinceCharge = 0
+		EffectService.GrantCharge(state.userId, "SelfBuff", 1)
+		EffectService.GrantCharge(state.userId, "TargetedDebuff", 1)
+		broadcastEvent({
+			kind = "PowerupEarned",
+			userId = state.userId,
+			message = "Power-up earned",
+		})
+		sendPowerupState(state)
+	end
+end
+
+local function applyWrongProgress(state: any, timedOut: boolean)
+	state.wrong += 1
+	state.correctStreak = 0
+	if timedOut then
+		state.timeouts += 1
+	end
+end
+
+local function resolveQuestion(state: any, question: any)
+	if not question or question.status ~= "Issued" then
+		return
+	end
+	question.status = "Resolving"
+
+	local accepted = question.answer ~= nil
+		and question.answeredAt ~= nil
+		and question.answeredAt <= question.expiresAt
+	local isCorrect = accepted and question.answer == question.correctAnswer
+	local timedOut = not accepted
+
+	local modifier = RankedRaceMath.SumModifiers(question.effects)
+	local baseMovement = RankedRaceMath.BaseMovement(
+		isCorrect,
+		question.penaltyZoneLate,
+		Config.Movement
+	)
+	local finalMovement = RankedRaceMath.FinalMovement(baseMovement, modifier)
+	local fromPosition = state.position
+	local targetPosition = RankedRaceMath.NextPosition(fromPosition, finalMovement, Config.TrackLength)
+	local landingState = MapService.GetPlatformState(targetPosition)
+
+	local wasEscaping = state.escapeRequired == true
+	local escapeOpportunities = if wasEscaping
+		then state.escapeQuestionsRemaining
+		else Config.Platform.UnstableEscapeQuestions
+	local landing = RankedRaceMath.ResolveLanding(
+		wasEscaping,
+		landingState,
+		targetPosition,
+		Config.TrackLength,
+		escapeOpportunities
+	)
+	local eliminated = landing.eliminated
+	local reachedFinish = landing.reachedFinish
+
+	if isCorrect then
+		applyCorrectProgress(state)
+	else
+		applyWrongProgress(state, timedOut)
+	end
+
+	state.activeQuestion = nil
+	question.status = "Resolved"
+
+	local feedback = {
+		questionId = question.id,
+		isCorrect = isCorrect,
+		timedOut = timedOut,
+		correctAnswer = question.correctAnswer,
+		explanation = question.explanation,
+		baseMovement = baseMovement,
+		modifier = modifier,
+		finalMovement = finalMovement,
+		fromPosition = fromPosition,
+		targetPosition = targetPosition,
+		landingState = landingState,
+		eliminated = eliminated,
+		reachedFinish = reachedFinish,
+		escapeRequired = false,
+		escapeCleared = landing.escapeCleared,
+	}
+
+	log(
+		string.format(
+			"resolved user=%d correct=%s timeout=%s move=%d (%d%+d) %d->%d landing=%s",
+			state.userId,
+			tostring(isCorrect),
+			tostring(timedOut),
+			finalMovement,
+			baseMovement,
+			modifier,
+			fromPosition,
+			targetPosition,
+			landingState
+		)
+	)
+
+	if eliminated then
+		feedback.eliminated = true
+		feedback.reason = landing.reason or "LANDING_INVALID"
+		feedback.escapeRequired = false
+		send("RankedRaceFeedback", state.player, feedback)
+		eliminateState(state, feedback.reason, question.explanation)
+		return
+	end
+
+	if reachedFinish then
+		state.position = Config.TrackLength
+		state.status = "Finished"
+		state.finishedAt = now()
+		state.winReason = "FIRST_TO_FINISH"
+		lockCharacter(state)
+		feedback.reachedFinish = true
+		send("RankedRaceFeedback", state.player, feedback)
+
+		-- Finish is claimed before platform destruction caused by the peak.
+		MapService.SetProgressPeak(Config.TrackLength)
+		broadcastRaceState()
+		finishMatch(state, "FIRST_TO_FINISH")
+		return
+	end
+
+	state.position = targetPosition
+	state.escapeRequired = landing.escapeRequired
+	state.escapeQuestionsRemaining = landing.escapeQuestionsRemaining
+	lockCharacter(state)
+	feedback.escapeRequired = state.escapeRequired == true
+
+	local previousThreshold = MapService.GetThreshold()
+	local threshold = MapService.SetProgressPeak(state.position)
+	if threshold > previousThreshold then
+		local positions = {}
+		for position = previousThreshold, threshold - 1 do
+			table.insert(positions, position)
+		end
+		broadcastEvent({
+			kind = "PlatformWarning",
+			threshold = threshold,
+			globalPeak = MapService.GetGlobalPeak(),
+			positions = positions,
+		})
+	end
+	lastThreshold = threshold
+
+	send("RankedRaceFeedback", state.player, feedback)
+	broadcastRaceState()
+	broadcastPowerupStates()
+end
+
+-- ---------------------------------------------------------------------------
+-- Elimination / match end
+-- ---------------------------------------------------------------------------
+
+local function invalidateQuestion(state: any)
+	local question = state.activeQuestion
+	if question and question.status == "Issued" then
+		question.status = "Invalidated"
+	end
+	state.activeQuestion = nil
+end
+
+local function countRacing(): number
+	local count = 0
+	for _, state in ipairs(raceOrder) do
+		if state.status == "Racing" then
+			count += 1
+		end
+	end
+	return count
+end
+
+local function racingStates(): { any }
+	local list = {}
+	for _, state in ipairs(raceOrder) do
+		if state.status == "Racing" then
+			table.insert(list, state)
+		end
+	end
+	return list
+end
+
+finishMatch = function(winner: any?, reason: string)
+	if matchEnding then
+		return
+	end
+	matchEnding = true
+	phase = State.RESULTS
+	endReason = reason
+	winnerUserId = if winner then winner.userId else nil
+
+	if winner then
+		winner.status = "Finished"
+		winner.finishedAt = winner.finishedAt or now()
+		winner.winReason = reason
+	end
+
+	for _, state in ipairs(raceOrder) do
+		invalidateQuestion(state)
+	end
+
+	resultsDeadline = now() + Config.Match.ResultsDuration
+	broadcastLifecycle("RESULTS", {
+		winnerUserId = winnerUserId,
+		endReason = reason,
+		resultsDeadline = resultsDeadline,
+	})
+
+	local results = RankedRaceService.BuildResults()
+	for _, state in ipairs(raceOrder) do
+		if state.player and state.player.Parent then
+			send("RankedRaceResults", state.player, results)
+		end
+	end
+
+	broadcastRaceState()
+	log(
+		string.format(
+			"MATCH END reason=%s winner=%s duration=%.1fs",
+			reason,
+			if winner then tostring(winner.userId) else "none",
+			now() - matchStartedAt
+		)
+	)
+
+	local generation = matchGeneration
+	local duration = Config.Match.ResultsDuration
+	task.spawn(function()
+		task.wait(duration)
+		if generation ~= matchGeneration then
+			return
+		end
+
+		for _, state in ipairs(raceOrder) do
+			if not state.returned then
+				state.returned = true
+				task.spawn(returnToLobby, state)
+			end
+		end
+
+		task.wait(0.4)
+		if generation == matchGeneration then
+			MapService.Reset()
+			phase = State.DONE
+		end
+	end)
+end
+
+local function evaluateEndConditions()
+	if matchEnding then
+		return
+	end
+
+	local remaining = racingStates()
+	local condition = RankedRaceMath.MatchEndCondition(#remaining, initialParticipantCount)
+	if condition == "NO_WINNER" then
+		finishMatch(nil, "NO_WINNER")
+	elseif condition == "LAST_PLAYER_STANDING" then
+		finishMatch(remaining[1], "LAST_PLAYER_STANDING")
+	end
+end
+
+eliminateState = function(state: any, reason: string, explanation: string?)
+	if state.status ~= "Racing" then
+		return
+	end
+
+	state.status = "Eliminated"
+	state.eliminatedAt = now()
+	state.eliminationReason = reason
+	state.escapeRequired = false
+	state.escapeQuestionsRemaining = 0
+	invalidateQuestion(state)
+	EffectService.Purge(state.userId)
+	dropCharacter(state)
+
+	broadcastEvent({
+		kind = "Eliminated",
+		userId = state.userId,
+		name = state.name,
+		reason = reason,
+		explanation = explanation,
+	})
+	broadcastRaceState()
+	broadcastPowerupStates()
+	log(`eliminated user={state.userId} reason={reason} pos={state.position}`)
+
+	local generation = matchGeneration
+	local player = state.player
+	task.delay(Config.Match.EliminationLobbyDelay, function()
+		if generation ~= matchGeneration then
+			return
+		end
+		if state.returned then
+			return
+		end
+
+		state.returned = true
+		task.spawn(returnToLobby, state)
+		if player and player.Parent then
+			LobbyService.OnPlayerEliminated(player)
+		end
+	end)
+
+	evaluateEndConditions()
+end
+
+-- ---------------------------------------------------------------------------
+-- Results
+-- ---------------------------------------------------------------------------
+
+function RankedRaceService.BuildResults(): any
+	local entries = {}
+	for _, state in ipairs(raceOrder) do
+		table.insert(entries, {
+			userId = state.userId,
+			displayName = state.name,
+			rank = 0,
+			position = state.position,
+			status = state.status,
+			correctAnswers = state.correct,
+			incorrectAnswers = state.wrong,
+			unansweredQuestions = state.timeouts,
+			highestStreak = state.highestStreak,
+			score = state.position * 100 + state.correct * 10 - state.wrong * 2,
+			isWinner = state.userId == winnerUserId,
+			reward = nil,
+		})
+	end
+
+	table.sort(entries, function(a, b)
+		if a.isWinner ~= b.isWinner then
+			return a.isWinner
+		end
+		if statusRank(a.status) ~= statusRank(b.status) then
+			return statusRank(a.status) > statusRank(b.status)
+		end
+		if a.position ~= b.position then
+			return a.position > b.position
+		end
+		if a.correctAnswers ~= b.correctAnswers then
+			return a.correctAnswers > b.correctAnswers
+		end
+		if a.userId ~= b.userId then
+			return a.userId < b.userId
+		end
+		return a.displayName < b.displayName
+	end)
+
+	for index, entry in ipairs(entries) do
+		entry.rank = index
+		entry.reward = RewardService.AwardFor(entry, #entries)
+
+		local state = raceStates[entry.userId]
+		if state and state.player and state.player.Parent then
+			DataService.RecordMatch(state.player, entry, entry.reward, "RankedRace")
+			task.spawn(DataService.Save, state.player)
+		end
+	end
+
+	local rankings = {}
+	for _, entry in ipairs(entries) do
+		table.insert(rankings, {
+			rank = entry.rank,
+			userId = entry.userId,
+			name = entry.displayName,
+			position = entry.position,
+			status = entry.status,
+			correctAnswers = entry.correctAnswers,
+			incorrectAnswers = entry.incorrectAnswers,
+			unansweredQuestions = entry.unansweredQuestions,
+			score = entry.score,
+			isWinner = entry.isWinner,
+			reward = entry.reward,
+		})
+	end
+
+	return {
+		matchId = matchId,
+		phase = State.RESULTS,
+		mode = "RankedRace",
+		winnerUserId = winnerUserId,
+		endReason = endReason,
+		duration = math.max(0, now() - matchStartedAt),
+		globalPeak = MapService.GetGlobalPeak(),
+		resultsDeadline = resultsDeadline,
+		serverNow = now(),
+		rankings = rankings,
+	}
+end
+
+-- ---------------------------------------------------------------------------
+-- Server-wide tick / player question loop
+-- ---------------------------------------------------------------------------
+
+local function globalTickLoop(generation: number)
+	while active and generation == matchGeneration do
+		local ok, err = pcall(function()
+			if EffectService.TickGlobal() then
+				broadcastPowerupStates()
+				broadcastEvent({
+					kind = "GlobalCooldownReset",
+					message = "Global Debuff is available again",
+				})
+			end
+		end)
+		if not ok then
+			warn(`[RankedRace] Global tick error: {err}`)
+		end
+
+		if phase == State.RUNNING and now() - matchStartedAt >= Config.Match.MaxDuration then
+			finishMatch(nil, "TIME_LIMIT")
+			return
+		end
+		task.wait(Config.Match.PowerupTickInterval)
+	end
+end
+
+local function playerQuestionLoop(state: any, generation: number)
+	while active and generation == matchGeneration and phase == State.RUNNING and state.status == "Racing" do
+		local waitUntil = state.nextQuestionAt or 0
+		while
+			active
+			and generation == matchGeneration
+			and phase == State.RUNNING
+			and now() < waitUntil
+		do
+			task.wait(Config.Match.TickInterval)
+		end
+
+		if not active or generation ~= matchGeneration or phase ~= State.RUNNING then
+			return
+		end
+		if state.status ~= "Racing" then
+			return
+		end
+
+		local question = issueQuestion(state)
+		if not question then
+			task.wait(0.5)
+		else
+			while
+				active
+				and generation == matchGeneration
+				and question.status == "Issued"
+			do
+				if question.answer ~= nil or now() >= question.expiresAt then
+					resolveQuestion(state, question)
+					break
+				end
+				task.wait(Config.Match.TickInterval)
+			end
+		end
+
+		if
+			not active
+			or generation ~= matchGeneration
+			or phase ~= State.RUNNING
+			or state.status ~= "Racing"
+		then
+			return
+		end
+
+		state.nextQuestionAt = now() + Config.Match.QuestionGap
+	end
+end
+
+local function startPlayerLoop(state: any, generation: number)
+	task.spawn(function()
+		local ok, err = xpcall(function()
+			playerQuestionLoop(state, generation)
+		end, debug.traceback)
+		if not ok then
+			warn(`[RankedRace] Player loop error for {state.userId}: {err}`)
+			if active and generation == matchGeneration and not matchEnding then
+				finishMatch(nil, "SERVER_ERROR")
+			end
+		end
+	end)
+end
+
+-- ---------------------------------------------------------------------------
+-- Power-up activation
+-- ---------------------------------------------------------------------------
+
+local function rejectPowerup(state: any, reason: string)
+	sendEventTo(state, {
+		kind = "PowerupRejected",
+		reason = reason,
+	})
+end
+
+local function attachEventToActiveQuestion(state: any, event: any, isSelf: boolean)
+	local question = state.activeQuestion
+	if not question or question.status ~= "Issued" then
+		return false
+	end
+
+	if isSelf and question.selfAttached then
+		return false
+	elseif not isSelf and question.debuffAttached then
+		return false
+	end
+
+	local detached
+	if isSelf then
+		detached = EffectService.TakeSpecificSelf(state.userId, event.id)
+	else
+		detached = EffectService.TakeSpecificDebuff(state.userId, event.id)
+	end
+	if not detached then
+		return false
+	end
+
+	if isSelf then
+		question.selfAttached = true
+	else
+		question.debuffAttached = true
+	end
+	table.insert(question.effects, detached)
+	return true
+end
+
+local function activateSelfBuff(state: any)
+	if not EffectService.ConsumeCharge(state.userId, "SelfBuff") then
+		rejectPowerup(state, "NO_SELF_BUFF_CHARGES")
+		return
+	end
+
+	local event = EffectService.QueueSelf(state.userId, state.userId)
+	local immediate = attachEventToActiveQuestion(state, event, true)
+
+	broadcastEvent({
+		kind = "PowerupUsed",
+		powerupId = "SelfBuff",
+		sourceUserId = state.userId,
+		sourceName = state.name,
+		targetUserId = state.userId,
+		message = if immediate
+			then "Self Buff applies to the active question"
+			else "Self Buff queued for the next question",
+	})
+	sendPowerupState(state)
+end
+
+local function activateTargetedDebuff(state: any, targetUserId: number)
+	local target = raceStates[targetUserId]
+	if not target then
+		rejectPowerup(state, "TARGET_NOT_FOUND")
+		return
+	end
+	if target == state then
+		rejectPowerup(state, "CANNOT_TARGET_SELF")
+		return
+	end
+	if target.status ~= "Racing" or not target.player or not target.player.Parent then
+		rejectPowerup(state, "TARGET_NOT_ELIGIBLE")
+		return
+	end
+	if not EffectService.CanQueueDebuff(target.userId) then
+		rejectPowerup(state, "TARGET_EFFECT_QUEUE_FULL")
+		return
+	end
+	if not EffectService.ConsumeCharge(state.userId, "TargetedDebuff") then
+		rejectPowerup(state, "NO_TARGETED_DEBUFF_CHARGES")
+		return
+	end
+
+	local event = EffectService.QueueDebuff(target.userId, "TargetedDebuff", state.userId)
+	if not event then
+		EffectService.GrantCharge(state.userId, "TargetedDebuff", 1)
+		rejectPowerup(state, "TARGET_EFFECT_QUEUE_FULL")
+		return
+	end
+
+	local immediate = attachEventToActiveQuestion(target, event, false)
+	broadcastEvent({
+		kind = "PowerupUsed",
+		powerupId = "TargetedDebuff",
+		sourceUserId = state.userId,
+		sourceName = state.name,
+		targetUserId = target.userId,
+		targetName = target.name,
+		message = if immediate
+			then `Debuff applied to {target.name}'s active question`
+			else `Debuff queued for {target.name}`,
+	})
+	sendPowerupState(state)
+	sendPowerupState(target)
+end
+
+local function activateGlobalDebuff(state: any)
+	local eligible = {}
+	for _, other in ipairs(raceOrder) do
+		if other ~= state and other.status == "Racing" and other.player and other.player.Parent then
+			table.insert(eligible, other)
+		end
+	end
+
+	if #eligible == 0 then
+		rejectPowerup(state, "NO_ELIGIBLE_OPPONENTS")
+		return
+	end
+
+	EffectService.TickGlobal()
+	local accepted, reason = EffectService.TryConsumeGlobal()
+	if not accepted then
+		rejectPowerup(state, reason or "GLOBAL_UNAVAILABLE")
+		return
+	end
+
+	for _, target in ipairs(eligible) do
+		local event = EffectService.QueueDebuff(target.userId, "GlobalDebuff", state.userId)
+		if event then
+			attachEventToActiveQuestion(target, event, false)
+			sendPowerupState(target)
+		end
+	end
+
+	broadcastEvent({
+		kind = "PowerupUsed",
+		powerupId = "GlobalDebuff",
+		sourceUserId = state.userId,
+		sourceName = state.name,
+		targetCount = #eligible,
+		message = `Global Debuff hit {#eligible} opponent(s)`,
+	})
+	broadcastPowerupStates()
+end
+
+function RankedRaceService.HandleUsePowerup(player: Player, payload: any)
+	if phase ~= State.RUNNING or not active then
+		return
+	end
+	if typeof(payload) ~= "table" then
+		return
+	end
+
+	local state = stateOf(player)
+	if not state or state.status ~= "Racing" then
+		return
+	end
+
+	local powerupId = payload.powerupId
+	local requestId = payload.requestId
+	if not isString(powerupId, 24) or not isString(requestId) then
+		return
+	end
+
+	local last = powerupRate[player.UserId]
+	if last and os.clock() - last < Config.Security.PowerupRateLimit then
+		return
+	end
+	powerupRate[player.UserId] = os.clock()
+
+	local seen = seenRequests[player.UserId]
+	if not seen then
+		seen = {}
+		seenRequests[player.UserId] = seen
+	end
+	local currentTime = now()
+	for id, createdAt in pairs(seen) do
+		if currentTime - createdAt > Config.Security.RequestIdTTL then
+			seen[id] = nil
+		end
+	end
+	if seen[requestId] then
+		rejectPowerup(state, "DUPLICATE_REQUEST")
+		return
+	end
+	seen[requestId] = currentTime
+
+	if powerupId == "SelfBuff" then
+		activateSelfBuff(state)
+	elseif powerupId == "TargetedDebuff" then
+		local targetUserId = payload.targetUserId
+		if type(targetUserId) ~= "number" or targetUserId % 1 ~= 0 then
+			rejectPowerup(state, "INVALID_TARGET")
+			return
+		end
+		activateTargetedDebuff(state, targetUserId)
+	elseif powerupId == "GlobalDebuff" then
+		activateGlobalDebuff(state)
+	else
+		rejectPowerup(state, "UNKNOWN_POWERUP")
+	end
+end
+
+-- ---------------------------------------------------------------------------
+-- Answer validation
+-- ---------------------------------------------------------------------------
+
+function RankedRaceService.HandleSubmit(player: Player, payload: any)
+	if phase ~= State.RUNNING or not active then
+		return
+	end
+	if typeof(payload) ~= "table" then
+		return
+	end
+
+	local questionId = payload.questionId
+	local answer = payload.answer
+	if not isString(questionId) or type(answer) ~= "boolean" then
+		return
+	end
+
+	local state = stateOf(player)
+	if not state or state.status ~= "Racing" then
+		return
+	end
+
+	local question = state.activeQuestion
+	if not question or question.status ~= "Issued" then
+		return
+	end
+	if question.id ~= questionId then
+		return
+	end
+	if question.answer ~= nil then
+		return
+	end
+
+	local submittedAt = now()
+	if submittedAt > question.expiresAt then
+		return
+	end
+
+	local last = answerRate[player.UserId]
+	if last and os.clock() - last < Config.Security.AnswerRateLimit then
+		return
+	end
+	answerRate[player.UserId] = os.clock()
+
+	question.answer = answer
+	question.answeredAt = submittedAt
+end
+
+-- ---------------------------------------------------------------------------
+-- Match preparation / entry point
+-- ---------------------------------------------------------------------------
+
+local function prepareMatch(roster: { Player }): boolean
+	MapService.SelectVariant(math.random(1, #Config.Map.Variants))
+	MapService.Reset()
+	QuestionService.ResetAll()
+
+	raceStates = {}
+	raceOrder = {}
+	participants = {}
+	answerRate = {}
+	powerupRate = {}
+	seenRequests = {}
+	questionSequence = 0
+	lastThreshold = 0
+	winnerUserId = nil
+	endReason = nil
+	matchEnding = false
+
+	local userIds = {}
+	for _, player in ipairs(roster) do
+		if player.Parent and #raceOrder < ModeConfig.Get("RankedRace").maxPlayers then
+			table.insert(participants, player)
+			table.insert(userIds, player.UserId)
+		end
+	end
+
+	if #participants == 0 then
+		return false
+	end
+
+	initialParticipantCount = #participants
+	for index, player in ipairs(participants) do
+		local state = {
+			userId = player.UserId,
+			name = player.DisplayName,
+			player = player,
+			slot = index,
+			position = 0,
+			status = "Racing",
+			escapeRequired = false,
+			escapeQuestionsRemaining = 0,
+			activeQuestion = nil,
+			nextQuestionAt = 0,
+			correct = 0,
+			wrong = 0,
+			timeouts = 0,
+			correctStreak = 0,
+			highestStreak = 0,
+			correctSinceCharge = 0,
+			finishedAt = nil,
+			winReason = nil,
+			eliminatedAt = nil,
+			eliminationReason = nil,
+			returned = false,
+		}
+		raceStates[player.UserId] = state
+		table.insert(raceOrder, state)
+	end
+
+	EffectService.Reset(userIds)
+	return true
+end
+
+function RankedRaceService.RunMatch(modeId: string, roster: { Player }): (boolean, string?)
+	if active then
+		return false, "MATCH_ALREADY_RUNNING"
+	end
+	if modeId ~= "RankedRace" then
+		return false, "UNSUPPORTED_MODE"
+	end
+	if not prepareMatch(roster) then
+		return false, "EMPTY_ROSTER"
+	end
+
+	active = true
+	matchGeneration += 1
+	matchStartedAt = now()
+	matchId = string.format("RR-%s-%04d", os.date("%Y%m%d%H%M%S"), math.random(0, 9999))
+	phase = State.STARTING
+	matchEnding = false
+	winnerUserId = nil
+	endReason = nil
+
+	local generation = matchGeneration
+	log(`match start id={matchId} map={MapService.GetVariantName()} players={#participants}`)
+
+	local ok, err = pcall(function()
+		for _, state in ipairs(raceOrder) do
+			sendLifecycle(state, "STARTING", {
+				startingEndsAt = now() + Config.Match.StartingDuration,
+				finishPosition = Config.TrackLength,
+			})
+			lockCharacter(state)
+		end
+		broadcastRaceState()
+		broadcastPowerupStates()
+
+		task.wait(Config.Match.StartingDuration)
+		if not active or generation ~= matchGeneration or phase ~= State.STARTING then
+			return
+		end
+
+		phase = State.RUNNING
+		for _, state in ipairs(raceOrder) do
+			if state.player and state.player.Parent then
+				state.nextQuestionAt = now()
+				sendLifecycle(state, "RUNNING")
+				startPlayerLoop(state, generation)
+			end
+		end
+		broadcastRaceState()
+
+		task.spawn(globalTickLoop, generation)
+
+		while active and generation == matchGeneration and phase ~= State.DONE do
+			task.wait(0.15)
+		end
+	end)
+
+	if not ok then
+		warn(`[RankedRace] Match error: {err}`)
+		if not matchEnding then
+			finishMatch(nil, "SERVER_ERROR")
+		end
+		task.wait(Config.Match.ResultsDuration + 0.5)
+	end
+
+	active = false
+	phase = "WAITING"
+	matchEnding = false
+	participants = {}
+	raceStates = {}
+	raceOrder = {}
+	answerRate = {}
+	powerupRate = {}
+	seenRequests = {}
+	winnerUserId = nil
+	endReason = nil
+	resultsDeadline = 0
+	matchId = ""
+
+	return ok, if ok then nil else tostring(err)
+end
+
+-- ---------------------------------------------------------------------------
+-- Lifecycle
+-- ---------------------------------------------------------------------------
+
+function RankedRaceService.Init()
+	MapService.EnsureBuilt()
+	MapService.Reset()
+
+	MapService.OnStateChanged(function(position: number, state: string)
+		if not active or phase ~= State.RUNNING then
+			return
+		end
+		if state == "Crumbled" then
+			broadcastEvent({
+				kind = "PlatformCrumbled",
+				position = position,
+			})
+		end
+		broadcastRaceState()
+	end)
+
+	Players.PlayerRemoving:Connect(function(player: Player)
+		local state = stateOf(player)
+		if not state then
+			return
+		end
+
+		state.player = nil
+		EffectService.RemovePlayer(player.UserId)
+		if state.status == "Racing" then
+			state.status = "Disconnected"
+			state.escapeRequired = false
+			invalidateQuestion(state)
+			log(`disconnected user={player.UserId} pos={state.position}`)
+			broadcastRaceState()
+			broadcastPowerupStates()
+			evaluateEndConditions()
+		end
+	end)
+
+	log(`initialized on track {Config.TrackLength} with safety gap {Config.SafetyGap}`)
+end
+
+function RankedRaceService.GetPhase(): string
+	return phase
+end
+
+function RankedRaceService.IsRunning(): boolean
+	return active
+end
+
+function RankedRaceService.GetGlobalPeak(): number
+	return MapService.GetGlobalPeak()
+end
+
+return RankedRaceService
+]]></ProtectedString>
+					</Properties>
+				</Item>
+			</Item>
+			<Item class="Folder" referent="RBX25">
+				<Properties>
+					<string name="Name">Services</string>
+				</Properties>
+				<Item class="ModuleScript" referent="RBX26">
+					<Properties>
+						<string name="Name">AnalyticsService</string>
+						<bool name="Disabled">false</bool>
+						<ProtectedString name="Source"><![CDATA[--!strict
 --[[
 	AnalyticsService
 	MVP analytics: builds a match summary and question-level counters, then
@@ -953,13 +3617,13 @@ end
 
 return AnalyticsService
 ]]></ProtectedString>
-				</Properties>
-			</Item>
-			<Item class="ModuleScript" referent="RBX18">
-				<Properties>
-					<string name="Name">DamageService</string>
-					<bool name="Disabled">false</bool>
-					<ProtectedString name="Source"><![CDATA[--!strict
+					</Properties>
+				</Item>
+				<Item class="ModuleScript" referent="RBX27">
+					<Properties>
+						<string name="Name">DamageService</string>
+						<bool name="Disabled">false</bool>
+						<ProtectedString name="Source"><![CDATA[--!strict
 --[[
 	DamageService
 	Applies sniper damage and detects elimination (SDD §5.2 / §5.4).
@@ -1009,13 +3673,13 @@ end
 
 return DamageService
 ]]></ProtectedString>
-				</Properties>
-			</Item>
-			<Item class="ModuleScript" referent="RBX19">
-				<Properties>
-					<string name="Name">DataService</string>
-					<bool name="Disabled">false</bool>
-					<ProtectedString name="Source"><![CDATA[--!strict
+					</Properties>
+				</Item>
+				<Item class="ModuleScript" referent="RBX28">
+					<Properties>
+						<string name="Name">DataService</string>
+						<bool name="Disabled">false</bool>
+						<ProtectedString name="Source"><![CDATA[--!strict
 --[[
 	DataService
 	Persistent player data through DataStoreService (SDD Â§11.3).
@@ -1287,13 +3951,13 @@ end
 
 return DataService
 ]]></ProtectedString>
-				</Properties>
-			</Item>
-			<Item class="ModuleScript" referent="RBX20">
-				<Properties>
-					<string name="Name">LobbyService</string>
-					<bool name="Disabled">false</bool>
-					<ProtectedString name="Source"><![CDATA[--!strict
+					</Properties>
+				</Item>
+				<Item class="ModuleScript" referent="RBX29">
+					<Properties>
+						<string name="Name">LobbyService</string>
+						<bool name="Disabled">false</bool>
+						<ProtectedString name="Source"><![CDATA[--!strict
 --[[
 	LobbyService
 	Lobby, mode selection and ready queue (Lobby & Mode Selection SDD v1.0).
@@ -1974,11 +4638,29 @@ end
 function LobbyService.OnMatchEnd(roster: { Player })
 	matchRunning = false
 
+	-- The roster snapshot is separate from queue.players, and playerMode is
+	-- cleared at dispatch. Remove every participant explicitly from every
+	-- queue so an old roster entry can never re-enter the next countdown.
 	for _, player in ipairs(roster) do
-		local state = playerState[player.UserId]
-		if state == PlayerState.IN_MATCH or state == PlayerState.LOCKED or state == PlayerState.DISPATCHING then
+		for _, modeId in ipairs(ModeConfig.Order) do
+			local queue = queues[modeId]
+			if queue then
+				for index = #queue.players, 1, -1 do
+					if queue.players[index] == player then
+						table.remove(queue.players, index)
+					end
+				end
+			end
+		end
+
+		playerMode[player.UserId] = nil
+		if
+			playerState[player.UserId] == PlayerState.IN_MATCH
+			or playerState[player.UserId] == PlayerState.LOCKED
+			or playerState[player.UserId] == PlayerState.DISPATCHING
+			or playerState[player.UserId] == PlayerState.READY
+		then
 			playerState[player.UserId] = PlayerState.LOBBY
-			playerMode[player.UserId] = nil
 		end
 		lastPlatform[player.UserId] = nil
 		platformExitAt[player.UserId] = nil
@@ -1989,13 +4671,12 @@ function LobbyService.OnMatchEnd(roster: { Player })
 		end
 	end
 
-	-- Only the dispatched queue is reset. Other modes keep their READY
-	-- players and can start their countdown now that the server is free.
+	-- Only the dispatched queue enters cooldown. Players who queued for it
+	-- after the roster was locked are preserved for the next countdown.
 	for _, modeId in ipairs(ModeConfig.Order) do
 		local queue = queues[modeId]
 		if queue then
 			if queue.state == QueueState.LOCKED or queue.state == QueueState.DISPATCHING then
-				table.clear(queue.players)
 				queue.lockedRoster = nil
 				queue.deadline = 0
 				queue.full = false
@@ -2199,13 +4880,13 @@ end
 
 return LobbyService
 ]]></ProtectedString>
-				</Properties>
-			</Item>
-			<Item class="ModuleScript" referent="RBX21">
-				<Properties>
-					<string name="Name">MatchService</string>
-					<bool name="Disabled">false</bool>
-					<ProtectedString name="Source"><![CDATA[--!strict
+					</Properties>
+				</Item>
+				<Item class="ModuleScript" referent="RBX30">
+					<Properties>
+						<string name="Name">MatchService</string>
+						<bool name="Disabled">false</bool>
+						<ProtectedString name="Source"><![CDATA[--!strict
 --[[
 	MatchService
 	Match lifecycle, state machine, round progression, question evaluation and
@@ -2969,7 +5650,15 @@ function startDispatchLoop()
 			local modeId, roster = LobbyService.TakeDispatch()
 			if modeId and #roster > 0 then
 				LobbyService.ConfirmDispatch(modeId, roster)
-				local ok = MatchService.RunMatch(modeId, roster)
+				local ok
+				if modeId == "RankedRace" then
+					-- Ranked Race has its own server-authoritative life cycle
+					-- (independent per-player question loops, track, power-ups).
+					local RankedRaceService = require(script.Parent.Parent.RankedRace.RankedRaceService)
+					ok = RankedRaceService.RunMatch(modeId, roster)
+				else
+					ok = MatchService.RunMatch(modeId, roster)
+				end
 				if ok then
 					LobbyService.OnMatchEnd(roster)
 				else
@@ -3111,13 +5800,13 @@ end)
 
 return MatchService
 ]]></ProtectedString>
-				</Properties>
-			</Item>
-			<Item class="ModuleScript" referent="RBX22">
-				<Properties>
-					<string name="Name">PlayerStateService</string>
-					<bool name="Disabled">false</bool>
-					<ProtectedString name="Source"><![CDATA[--!strict
+					</Properties>
+				</Item>
+				<Item class="ModuleScript" referent="RBX31">
+					<Properties>
+						<string name="Name">PlayerStateService</string>
+						<bool name="Disabled">false</bool>
+						<ProtectedString name="Source"><![CDATA[--!strict
 --[[
 	PlayerStateService
 	Owns per-match player state (SDD §8.3 / §11.1) and publishes sanitized
@@ -3285,13 +5974,13 @@ end
 
 return PlayerStateService
 ]]></ProtectedString>
-				</Properties>
-			</Item>
-			<Item class="ModuleScript" referent="RBX23">
-				<Properties>
-					<string name="Name">QuestionService</string>
-					<bool name="Disabled">false</bool>
-					<ProtectedString name="Source"><![CDATA[--!strict
+					</Properties>
+				</Item>
+				<Item class="ModuleScript" referent="RBX32">
+					<Properties>
+						<string name="Name">QuestionService</string>
+						<bool name="Disabled">false</bool>
+						<ProtectedString name="Source"><![CDATA[--!strict
 --[[
 	QuestionService
 	Per-player question assignment, answer validation and per-player history
@@ -3513,13 +6202,13 @@ end
 
 return QuestionService
 ]]></ProtectedString>
-				</Properties>
-			</Item>
-			<Item class="ModuleScript" referent="RBX24">
-				<Properties>
-					<string name="Name">RagdollService</string>
-					<bool name="Disabled">false</bool>
-					<ProtectedString name="Source"><![CDATA[--!strict
+					</Properties>
+				</Item>
+				<Item class="ModuleScript" referent="RBX33">
+					<Properties>
+						<string name="Name">RagdollService</string>
+						<bool name="Disabled">false</bool>
+						<ProtectedString name="Source"><![CDATA[--!strict
 --[[
 	RagdollService
 	Server-authoritative, reversible ragdoll handling for both legacy Motor6D
@@ -3770,13 +6459,13 @@ end
 
 return RagdollService
 ]]></ProtectedString>
-				</Properties>
-			</Item>
-			<Item class="ModuleScript" referent="RBX25">
-				<Properties>
-					<string name="Name">RankingService</string>
-					<bool name="Disabled">false</bool>
-					<ProtectedString name="Source"><![CDATA[--!strict
+					</Properties>
+				</Item>
+				<Item class="ModuleScript" referent="RBX34">
+					<Properties>
+						<string name="Name">RankingService</string>
+						<bool name="Disabled">false</bool>
+						<ProtectedString name="Source"><![CDATA[--!strict
 --[[
 	RankingService
 	Sorts finalized results using the SDD §6.1 priority:
@@ -3838,13 +6527,13 @@ end
 
 return RankingService
 ]]></ProtectedString>
-				</Properties>
-			</Item>
-			<Item class="ModuleScript" referent="RBX26">
-				<Properties>
-					<string name="Name">RewardService</string>
-					<bool name="Disabled">false</bool>
-					<ProtectedString name="Source"><![CDATA[--!strict
+					</Properties>
+				</Item>
+				<Item class="ModuleScript" referent="RBX35">
+					<Properties>
+						<string name="Name">RewardService</string>
+						<bool name="Disabled">false</bool>
+						<ProtectedString name="Source"><![CDATA[--!strict
 --[[
 	RewardService
 	Server-side MVP Book reward calculation (SDD §12.3).
@@ -3903,13 +6592,13 @@ end
 
 return RewardService
 ]]></ProtectedString>
-				</Properties>
-			</Item>
-			<Item class="ModuleScript" referent="RBX27">
-				<Properties>
-					<string name="Name">ScoringService</string>
-					<bool name="Disabled">false</bool>
-					<ProtectedString name="Source"><![CDATA[--!strict
+					</Properties>
+				</Item>
+				<Item class="ModuleScript" referent="RBX36">
+					<Properties>
+						<string name="Name">ScoringService</string>
+						<bool name="Disabled">false</bool>
+						<ProtectedString name="Source"><![CDATA[--!strict
 --[[
 	ScoringService
 	Pure scoring rules: base points, streak tiers, streak reset and the health
@@ -3978,14 +6667,14 @@ end
 
 return ScoringService
 ]]></ProtectedString>
-				</Properties>
+					</Properties>
+				</Item>
 			</Item>
-		</Item>
-		<Item class="Script" referent="RBX28">
-			<Properties>
-				<string name="Name">Main</string>
-				<bool name="Disabled">false</bool>
-				<ProtectedString name="Source"><![CDATA[--!strict
+			<Item class="Script" referent="RBX37">
+				<Properties>
+					<string name="Name">Main</string>
+					<bool name="Disabled">false</bool>
+					<ProtectedString name="Source"><![CDATA[--!strict
 --[[
 	Main
 	Server bootstrap: networking, map, lobby queue, match dispatch and the
@@ -4016,6 +6705,9 @@ MapBuilder.Build()
 local LobbyService = require(script.Parent.Services.LobbyService)
 local MatchService = require(script.Parent.Services.MatchService)
 local DataService = require(script.Parent.Services.DataService)
+local RankedRaceService = require(script.Parent.RankedRace.RankedRaceService)
+
+RankedRaceService.Init()
 
 -- ---------------------------------------------------------------------------
 -- Client intents
@@ -4048,6 +6740,24 @@ else
 	warn("[Main] SubmitAnswer remote is unavailable; players cannot answer")
 end
 
+local raceSubmitRemote = Net.get("RankedRaceSubmitAnswer")
+if raceSubmitRemote then
+	raceSubmitRemote.OnServerEvent:Connect(function(player, payload)
+		RankedRaceService.HandleSubmit(player, payload)
+	end)
+else
+	warn("[Main] RankedRaceSubmitAnswer remote is unavailable")
+end
+
+local racePowerupRemote = Net.get("RankedRaceUsePowerup")
+if racePowerupRemote then
+	racePowerupRemote.OnServerEvent:Connect(function(player, payload)
+		RankedRaceService.HandleUsePowerup(player, payload)
+	end)
+else
+	warn("[Main] RankedRaceUsePowerup remote is unavailable")
+end
+
 -- ---------------------------------------------------------------------------
 -- Character placement
 -- ---------------------------------------------------------------------------
@@ -4055,11 +6765,19 @@ end
 local function bindCharacter(player: Player)
 	player.CharacterAdded:Connect(function()
 		task.wait(0.2)
-		MatchService.PlaceCharacter(player)
+		if RankedRaceService.IsParticipant(player) then
+			RankedRaceService.PlaceCharacter(player)
+		else
+			MatchService.PlaceCharacter(player)
+		end
 	end)
 
 	if player.Character then
-		task.spawn(MatchService.PlaceCharacter, player)
+		if RankedRaceService.IsParticipant(player) then
+			task.spawn(RankedRaceService.PlaceCharacter, player)
+		else
+			task.spawn(MatchService.PlaceCharacter, player)
+		end
 	end
 end
 
@@ -4094,13 +6812,13 @@ print(string.format(
 	if GameConfig.DevMode then "dev (minimum 1 player per mode)" else "live"
 ))
 ]]></ProtectedString>
-			</Properties>
-		</Item>
-		<Item class="ModuleScript" referent="RBX29">
-			<Properties>
-				<string name="Name">MapBuilder</string>
-				<bool name="Disabled">false</bool>
-				<ProtectedString name="Source"><![CDATA[--!strict
+				</Properties>
+			</Item>
+			<Item class="ModuleScript" referent="RBX38">
+				<Properties>
+					<string name="Name">MapBuilder</string>
+					<bool name="Disabled">false</bool>
+					<ProtectedString name="Source"><![CDATA[--!strict
 --[[
 	MapBuilder
 	Procedurally builds the lobby, the battle-ground island arena and the
@@ -4600,27 +7318,28 @@ end
 
 return MapBuilder
 ]]></ProtectedString>
-			</Properties>
+				</Properties>
+			</Item>
 		</Item>
 	</Item>
-	<Item class="StarterGui" referent="RBX30">
+	<Item class="StarterGui" referent="RBX39">
 		<Properties>
 			<string name="Name">StarterGui</string>
 		</Properties>
 	</Item>
-	<Item class="StarterPlayer" referent="RBX31">
+	<Item class="StarterPlayer" referent="RBX40">
 		<Properties>
 			<string name="Name">StarterPlayer</string>
 		</Properties>
-		<Item class="StarterPlayerScripts" referent="RBX32">
+		<Item class="StarterPlayerScripts" referent="RBX41">
 			<Properties>
 				<string name="Name">StarterPlayerScripts</string>
 			</Properties>
-			<Item class="Folder" referent="RBX33">
+			<Item class="Folder" referent="RBX42">
 				<Properties>
 					<string name="Name">Controllers</string>
 				</Properties>
-				<Item class="ModuleScript" referent="RBX34">
+				<Item class="ModuleScript" referent="RBX43">
 					<Properties>
 						<string name="Name">AudioController</string>
 						<bool name="Disabled">false</bool>
@@ -4663,7 +7382,7 @@ return AudioController
 ]]></ProtectedString>
 					</Properties>
 				</Item>
-				<Item class="ModuleScript" referent="RBX35">
+				<Item class="ModuleScript" referent="RBX44">
 					<Properties>
 						<string name="Name">EffectsController</string>
 						<bool name="Disabled">false</bool>
@@ -4819,7 +7538,7 @@ return EffectsController
 ]]></ProtectedString>
 					</Properties>
 				</Item>
-				<Item class="ModuleScript" referent="RBX36">
+				<Item class="ModuleScript" referent="RBX45">
 					<Properties>
 						<string name="Name">LobbyController</string>
 						<bool name="Disabled">false</bool>
@@ -4949,7 +7668,7 @@ return LobbyController
 ]]></ProtectedString>
 					</Properties>
 				</Item>
-				<Item class="ModuleScript" referent="RBX37">
+				<Item class="ModuleScript" referent="RBX46">
 					<Properties>
 						<string name="Name">MatchController</string>
 						<bool name="Disabled">false</bool>
@@ -5118,7 +7837,7 @@ return MatchController
 ]]></ProtectedString>
 					</Properties>
 				</Item>
-				<Item class="ModuleScript" referent="RBX38">
+				<Item class="ModuleScript" referent="RBX47">
 					<Properties>
 						<string name="Name">QuestionController</string>
 						<bool name="Disabled">false</bool>
@@ -5210,7 +7929,1405 @@ return QuestionController
 ]]></ProtectedString>
 					</Properties>
 				</Item>
-				<Item class="ModuleScript" referent="RBX39">
+				<Item class="ModuleScript" referent="RBX48">
+					<Properties>
+						<string name="Name">RankedRaceController</string>
+						<bool name="Disabled">false</bool>
+						<ProtectedString name="Source"><![CDATA[--[[
+	RankedRaceController
+	Client glue for Ranked Race. It only renders server snapshots and sends
+	intents. No movement, answer key, platform state or winner is calculated
+	on the client.
+]]
+
+local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Net = require(ReplicatedStorage.Shared.Net)
+local RaceUI = require(script.Parent.RankedRaceUIController)
+
+local localPlayer = Players.LocalPlayer
+
+local RankedRaceController = {}
+
+local lobbyUi = nil
+local audio = nil
+local active = false
+local currentQuestion = nil
+local submitted = false
+local requestSequence = 0
+local eliminationShown = false
+
+local function requestId(): string
+	requestSequence += 1
+	return string.format("%d-%d-%d", os.time(), math.random(1, 1000000), requestSequence)
+end
+
+local function hideLobby()
+	if not lobbyUi then
+		return
+	end
+	lobbyUi.SetLobbyVisible(false)
+	lobbyUi.ShowHud(false)
+	lobbyUi.SetAnswersEnabled(false)
+	lobbyUi.HideResults()
+	lobbyUi.HideEliminated()
+	lobbyUi.HideRoundIntro()
+end
+
+local function showLobby()
+	if not lobbyUi then
+		return
+	end
+	lobbyUi.SetLobbyVisible(true)
+	lobbyUi.SetAnswersEnabled(false)
+end
+
+function RankedRaceController.Init(uiController, audioController)
+	lobbyUi = uiController
+	audio = audioController
+
+	RaceUI.Init()
+	RaceUI.SetAnswerHandler(function(answer)
+		if not active or not currentQuestion or submitted then
+			return
+		end
+		submitted = true
+		RaceUI.SetAnswersEnabled(false)
+
+		local remote = Net.get("RankedRaceSubmitAnswer")
+		if remote then
+			remote:FireServer({
+				questionId = currentQuestion.questionId,
+				answer = answer,
+			})
+		end
+	end)
+
+	RaceUI.SetPowerupHandler(function(powerupId, targetUserId)
+		if not active then
+			return
+		end
+		if powerupId == "TargetedDebuff" and targetUserId == nil then
+			RaceUI.ShowToast({
+				kind = "PowerupRejected",
+				reason = "NO_ELIGIBLE_TARGETS",
+			})
+			return
+		end
+
+		local remote = Net.get("RankedRaceUsePowerup")
+		if remote then
+			remote:FireServer({
+				powerupId = powerupId,
+				targetUserId = targetUserId,
+				requestId = requestId(),
+			})
+		end
+	end)
+
+	RaceUI.SetTargetHandler(function(targetUserId)
+		if not active then
+			return
+		end
+		local remote = Net.get("RankedRaceUsePowerup")
+		if remote then
+			remote:FireServer({
+				powerupId = "TargetedDebuff",
+				targetUserId = targetUserId,
+				requestId = requestId(),
+			})
+		end
+	end)
+
+	local lifecycle = Net.get("RankedRaceLifecycle")
+	if lifecycle then
+		lifecycle.OnClientEvent:Connect(function(payload)
+			if type(payload) ~= "table" then
+				return
+			end
+
+			if payload.state == "STARTING" then
+				active = true
+				currentQuestion = nil
+				submitted = false
+				eliminationShown = false
+				hideLobby()
+				RaceUI.ShowStarting(payload)
+				audio.Play("Countdown")
+			elseif payload.state == "RUNNING" then
+				active = true
+				RaceUI.ShowRace()
+			elseif payload.state == "RESULTS" then
+				RaceUI.ShowRace()
+			elseif payload.state == "EXIT" then
+				active = false
+				currentQuestion = nil
+				submitted = false
+				eliminationShown = false
+				RaceUI.Close()
+				showLobby()
+			end
+		end)
+	end
+
+	local stateUpdate = Net.get("RankedRaceState")
+	if stateUpdate then
+		stateUpdate.OnClientEvent:Connect(function(payload)
+			if type(payload) ~= "table" then
+				return
+			end
+			active = payload.phase ~= "WAITING"
+			RaceUI.SetRaceState(payload)
+
+			if not eliminationShown then
+				for _, player in ipairs(payload.players or {}) do
+					if
+						player.userId == localPlayer.UserId
+						and (player.status == "Eliminated" or player.status == "Disconnected")
+					then
+						eliminationShown = true
+						RaceUI.ShowEliminated({ reason = player.status })
+						break
+					end
+				end
+			end
+		end)
+	end
+
+	local questionUpdate = Net.get("RankedRaceQuestion")
+	if questionUpdate then
+		questionUpdate.OnClientEvent:Connect(function(payload)
+			if type(payload) ~= "table" then
+				return
+			end
+			active = true
+			currentQuestion = payload
+			submitted = false
+			eliminationShown = false
+			RaceUI.ShowQuestion(payload)
+			audio.Play("Countdown")
+		end)
+	end
+
+	local feedback = Net.get("RankedRaceFeedback")
+	if feedback then
+		feedback.OnClientEvent:Connect(function(payload)
+			if type(payload) ~= "table" then
+				return
+			end
+			currentQuestion = nil
+			submitted = true
+			RaceUI.SetAnswersEnabled(false)
+			RaceUI.ShowFeedback(payload)
+
+			if payload.isCorrect then
+				audio.Play("AnswerCorrect")
+			else
+				audio.Play("AnswerWrong")
+			end
+			if payload.eliminated then
+				audio.Play("Eliminated")
+				task.delay(0.85, function()
+					if active then
+						eliminationShown = true
+						RaceUI.ShowEliminated({ reason = payload.reason })
+					end
+				end)
+			end
+		end)
+	end
+
+	local powerupState = Net.get("RankedRacePowerupState")
+	if powerupState then
+		powerupState.OnClientEvent:Connect(function(payload)
+			if type(payload) == "table" then
+				RaceUI.SetPowerupState(payload)
+			end
+		end)
+	end
+
+	local results = Net.get("RankedRaceResults")
+	if results then
+		results.OnClientEvent:Connect(function(payload)
+			if type(payload) ~= "table" then
+				return
+			end
+			active = true
+			RaceUI.ShowResults(payload)
+			audio.Play("Victory")
+		end)
+	end
+
+	local event = Net.get("RankedRaceEvent")
+	if event then
+		event.OnClientEvent:Connect(function(payload)
+			if type(payload) ~= "table" then
+				return
+			end
+			if payload.kind == "Eliminated" and payload.userId == localPlayer.UserId then
+				eliminationShown = true
+				RaceUI.ShowEliminated(payload)
+			end
+			RaceUI.ShowToast(payload)
+		end)
+	end
+end
+
+return RankedRaceController
+]]></ProtectedString>
+					</Properties>
+				</Item>
+				<Item class="ModuleScript" referent="RBX49">
+					<Properties>
+						<string name="Name">RankedRaceUIController</string>
+						<bool name="Disabled">false</bool>
+						<ProtectedString name="Source"><![CDATA[--[[
+	RankedRaceUIController
+	Presentation for the Ranked Race prototype. All values shown here come
+	from the server; this controller never decides movement, answers, platform
+	state or winners.
+]]
+
+local Players = game:GetService("Players")
+local RunService = game:GetService("RunService")
+local TweenService = game:GetService("TweenService")
+
+local localPlayer = Players.LocalPlayer
+
+local RankedRaceUIController = {}
+
+local COLORS = {
+	Panel = Color3.fromRGB(20, 24, 34),
+	PanelLight = Color3.fromRGB(34, 40, 54),
+	Text = Color3.fromRGB(242, 245, 250),
+	Muted = Color3.fromRGB(156, 166, 184),
+	Green = Color3.fromRGB(86, 210, 132),
+	Red = Color3.fromRGB(240, 92, 92),
+	Gold = Color3.fromRGB(232, 194, 92),
+	Orange = Color3.fromRGB(236, 164, 72),
+	Blue = Color3.fromRGB(88, 158, 245),
+	Dark = Color3.fromRGB(29, 20, 22),
+}
+
+local screenGui
+local root
+
+local topBar
+local globalLabel
+local thresholdLabel
+local phaseLabel
+
+local trackFrame
+local markerLayer
+local segments = {}
+local peakLabel
+
+local racerPanel
+local racerList
+local racerRows = {}
+
+local powerPanel
+local selfButton
+local selfCount
+local targetButton
+local targetCount
+local globalButton
+local globalCount
+local globalCooldownLabel
+
+local targetPanel
+local targetList
+local targetHint
+
+local questionPanel
+local categoryLabel
+local positionLabel
+local timerLabel
+local timerFill
+local escapeLabel
+local statementLabel
+local trueButton
+local falseButton
+local answerRow
+
+local feedbackPanel
+local feedbackTitle
+local feedbackSub
+local feedbackToken = 0
+
+local startOverlay
+local eliminatedOverlay
+local eliminatedReason
+
+local resultsPanel
+local resultsTitle
+local resultsWinner
+local resultsList
+local resultsCountdown
+
+local answerHandler = nil
+local powerupHandler = nil
+local targetHandler = nil
+local answerEnabled = false
+local submitted = false
+local currentExpiresAt = 0
+local currentDuration = 0
+local questionVisible = false
+local latestTargets = {}
+local latestGlobalCooldownEndsAt = 0
+local resultsDeadline = 0
+local resultsVisible = false
+local built = false
+
+local function corner(instance, radius)
+	local value = Instance.new("UICorner")
+	value.CornerRadius = UDim.new(0, radius or 10)
+	value.Parent = instance
+end
+
+local function stroke(instance, color, thickness)
+	local value = Instance.new("UIStroke")
+	value.Color = color
+	value.Thickness = thickness or 1
+	value.Transparency = 0.2
+	value.Parent = instance
+end
+
+local function padding(instance, amount)
+	local value = Instance.new("UIPadding")
+	value.PaddingLeft = UDim.new(0, amount)
+	value.PaddingRight = UDim.new(0, amount)
+	value.PaddingTop = UDim.new(0, amount)
+	value.PaddingBottom = UDim.new(0, amount)
+	value.Parent = instance
+end
+
+local function frame(parent, name, color, transparency)
+	local value = Instance.new("Frame")
+	value.Name = name
+	value.BackgroundColor3 = color or COLORS.Panel
+	value.BackgroundTransparency = transparency or 0.05
+	value.BorderSizePixel = 0
+	value.Parent = parent
+	return value
+end
+
+local function label(parent, name, text, size, color)
+	local value = Instance.new("TextLabel")
+	value.Name = name
+	value.BackgroundTransparency = 1
+	value.Font = Enum.Font.GothamBold
+	value.Text = text or ""
+	value.TextColor3 = color or COLORS.Text
+	value.TextSize = size or 18
+	value.TextXAlignment = Enum.TextXAlignment.Left
+	value.TextYAlignment = Enum.TextYAlignment.Center
+	value.Parent = parent
+	return value
+end
+
+local function textButton(parent, name, text, color)
+	local value = Instance.new("TextButton")
+	value.Name = name
+	value.BackgroundColor3 = color
+	value.BackgroundTransparency = 0.05
+	value.BorderSizePixel = 0
+	value.AutoButtonColor = true
+	value.Font = Enum.Font.GothamBlack
+	value.Text = text
+	value.TextColor3 = COLORS.Text
+	value.TextSize = 18
+	value.TextScaled = true
+	value.Parent = parent
+	corner(value, 10)
+	return value
+end
+
+local function formatSeconds(seconds)
+	if seconds <= 0 then
+		return "0.0"
+	end
+	return string.format("%.1f", seconds)
+end
+
+local function makeTopBar()
+	topBar = frame(root, "TopBar", COLORS.Panel, 0.06)
+	topBar.Size = UDim2.new(0.96, 0, 0.072, 0)
+	topBar.Position = UDim2.new(0.02, 0, 0.012, 0)
+	corner(topBar, 12)
+	stroke(topBar, COLORS.Gold, 1)
+
+	local title = label(topBar, "Title", "RANKED RACE", 26, COLORS.Gold)
+	title.Size = UDim2.new(0.22, -10, 1, 0)
+	title.Position = UDim2.new(0.012, 0, 0, 0)
+	title.TextScaled = true
+
+	phaseLabel = label(topBar, "Phase", "STARTING", 16, COLORS.Muted)
+	phaseLabel.Size = UDim2.new(0.17, 0, 1, 0)
+	phaseLabel.Position = UDim2.new(0.24, 0, 0, 0)
+	phaseLabel.TextXAlignment = Enum.TextXAlignment.Center
+	phaseLabel.TextScaled = true
+
+	globalLabel = label(topBar, "GlobalPeak", "PEAK 0 / 25", 17, COLORS.Text)
+	globalLabel.Size = UDim2.new(0.25, 0, 1, 0)
+	globalLabel.Position = UDim2.new(0.43, 0, 0, 0)
+	globalLabel.TextXAlignment = Enum.TextXAlignment.Center
+	globalLabel.TextScaled = true
+
+	thresholdLabel = label(topBar, "Threshold", "CRUMBLE BELOW 0", 15, COLORS.Orange)
+	thresholdLabel.Size = UDim2.new(0.3, 0, 1, 0)
+	thresholdLabel.Position = UDim2.new(0.675, 0, 0, 0)
+	thresholdLabel.TextXAlignment = Enum.TextXAlignment.Right
+	thresholdLabel.TextScaled = true
+end
+
+local function makeTrack()
+	trackFrame = frame(root, "Track", COLORS.Panel, 0.06)
+	trackFrame.Size = UDim2.new(0.96, 0, 0.082, 0)
+	trackFrame.Position = UDim2.new(0.02, 0, 0.093, 0)
+	corner(trackFrame, 10)
+	stroke(trackFrame, COLORS.PanelLight, 1)
+
+	for index = 1, 26 do
+		local segment = frame(trackFrame, `Segment_{index - 1}`, COLORS.Green, 0.16)
+		segment.Size = UDim2.new(1 / 26, -3, 1, -10)
+		segment.Position = UDim2.new((index - 1) / 26, 1, 0, 5)
+		segment.BackgroundTransparency = 0.2
+		corner(segment, 4)
+		segments[index] = segment
+	end
+
+	markerLayer = frame(trackFrame, "Markers", COLORS.Panel, 1)
+	markerLayer.Size = UDim2.fromScale(1, 1)
+	markerLayer.BackgroundTransparency = 1
+
+	peakLabel = label(trackFrame, "PeakLabel", "26 logical landing nodes", 12, COLORS.Muted)
+	peakLabel.Size = UDim2.new(1, -12, 0, 16)
+	peakLabel.Position = UDim2.new(0, 6, 1, -17)
+	peakLabel.TextXAlignment = Enum.TextXAlignment.Right
+	peakLabel.TextScaled = true
+end
+
+local function rebuildRacers(players)
+	for _, row in pairs(racerRows) do
+		row:Destroy()
+	end
+	table.clear(racerRows)
+
+	for index, player in ipairs(players) do
+		local row = frame(racerList, `Racer_{player.userId}`, COLORS.PanelLight, 0.2)
+		row.Size = UDim2.new(1, -8, 0, 42)
+		row.LayoutOrder = index
+		corner(row, 8)
+
+		local isLocal = player.userId == localPlayer.UserId
+		local name = label(
+			row,
+			"Name",
+			if isLocal then `{player.name} (YOU)` else player.name,
+			14,
+			if isLocal then COLORS.Gold else COLORS.Text
+		)
+		name.Size = UDim2.new(0.62, -8, 1, 0)
+		name.Position = UDim2.new(0, 8, 0, 0)
+		name.TextTruncate = Enum.TextTruncate.AtEnd
+
+		local status = player.status
+		local statusColor = COLORS.Muted
+		if status == "Finished" then
+			statusColor = COLORS.Gold
+		elseif status == "Racing" then
+			statusColor = COLORS.Green
+		elseif status == "Eliminated" or status == "Disconnected" then
+			statusColor = COLORS.Red
+		end
+
+		local position = label(row, "Position", `{player.position}/25`, 15, statusColor)
+		position.Size = UDim2.new(0.38, -8, 1, 0)
+		position.Position = UDim2.new(0.62, 0, 0, 0)
+		position.TextXAlignment = Enum.TextXAlignment.Right
+		position.TextScaled = true
+
+		local rowStroke = Instance.new("UIStroke")
+		rowStroke.Color = if isLocal then COLORS.Gold else COLORS.Panel
+		rowStroke.Thickness = if isLocal then 1.5 else 0
+		rowStroke.Transparency = 0.2
+		rowStroke.Parent = row
+
+		table.insert(racerRows, row)
+	end
+end
+
+local function makeRacePanel()
+	racerPanel = frame(root, "Racers", COLORS.Panel, 0.06)
+	racerPanel.Size = UDim2.new(0.19, 0, 0.43, 0)
+	racerPanel.Position = UDim2.new(0.79, 0, 0.19, 0)
+	corner(racerPanel, 12)
+	stroke(racerPanel, COLORS.PanelLight, 1)
+
+	local header = label(racerPanel, "Header", "RACERS", 16, COLORS.Gold)
+	header.Size = UDim2.new(1, -16, 0, 30)
+	header.Position = UDim2.new(0, 8, 0, 4)
+	header.TextScaled = true
+
+	racerList = Instance.new("ScrollingFrame")
+	racerList.Name = "List"
+	racerList.BackgroundTransparency = 1
+	racerList.BorderSizePixel = 0
+	racerList.Size = UDim2.new(1, -8, 1, -38)
+	racerList.Position = UDim2.new(0, 4, 0, 34)
+	racerList.CanvasSize = UDim2.new(0, 0, 0, 0)
+	racerList.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	racerList.ScrollBarThickness = 4
+	racerList.Parent = racerPanel
+
+	local layout = Instance.new("UIListLayout")
+	layout.Padding = UDim.new(0, 5)
+	layout.SortOrder = Enum.SortOrder.LayoutOrder
+	layout.Parent = racerList
+end
+
+local function makePowerButton(parent, name, text, color)
+	local button = textButton(parent, name, text, color)
+	button.Size = UDim2.new(1, -12, 0, 49)
+	button.Text = ""
+	button.TextSize = 14
+
+	local title = label(button, "Title", text, 15, COLORS.Text)
+	title.Size = UDim2.new(0.68, 0, 1, 0)
+	title.Position = UDim2.new(0, 10, 0, 0)
+	title.TextScaled = true
+
+	local count = label(button, "Count", "0", 16, COLORS.Gold)
+	count.Size = UDim2.new(0.28, 0, 1, 0)
+	count.Position = UDim2.new(0.7, 0, 0, 0)
+	count.TextXAlignment = Enum.TextXAlignment.Right
+	count.TextScaled = true
+
+	return button, title, count
+end
+
+local function makePowerups()
+	powerPanel = frame(root, "Powerups", COLORS.Panel, 0.06)
+	powerPanel.Size = UDim2.new(0.19, 0, 0.32, 0)
+	powerPanel.Position = UDim2.new(0.02, 0, 0.19, 0)
+	corner(powerPanel, 12)
+	stroke(powerPanel, COLORS.PanelLight, 1)
+
+	local header = label(powerPanel, "Header", "POWER-UPS", 16, COLORS.Gold)
+	header.Size = UDim2.new(1, -16, 0, 28)
+	header.Position = UDim2.new(0, 8, 0, 3)
+	header.TextScaled = true
+
+	selfButton, _, selfCount = makePowerButton(powerPanel, "SelfBuff", "SELF BUFF  +1", COLORS.Green)
+	selfButton.Position = UDim2.new(0, 6, 0, 32)
+
+	targetButton, _, targetCount = makePowerButton(powerPanel, "TargetedDebuff", "TARGET  -1", COLORS.Orange)
+	targetButton.Position = UDim2.new(0, 6, 0, 84)
+
+	globalButton, _, globalCount = makePowerButton(powerPanel, "GlobalDebuff", "GLOBAL  -1", COLORS.Red)
+	globalButton.Position = UDim2.new(0, 6, 0, 136)
+
+	globalCooldownLabel = label(powerPanel, "Cooldown", "Global shared: 3 / 3", 12, COLORS.Muted)
+	globalCooldownLabel.Size = UDim2.new(1, -16, 0, 20)
+	globalCooldownLabel.Position = UDim2.new(0, 8, 1, -22)
+	globalCooldownLabel.TextXAlignment = Enum.TextXAlignment.Center
+	globalCooldownLabel.TextScaled = true
+end
+
+local function closeTargetPanel()
+	if targetPanel then
+		targetPanel.Visible = false
+	end
+end
+
+local function rebuildTargets(targets)
+	for _, child in ipairs(targetList:GetChildren()) do
+		if child:IsA("GuiObject") then
+			child:Destroy()
+		end
+	end
+
+	if #targets == 0 then
+		targetHint.Text = "No eligible opponents"
+		return
+	end
+	targetHint.Text = "Pick one opponent"
+
+	for index, target in ipairs(targets) do
+		local row = textButton(targetList, `Target_{target.userId}`, "", COLORS.PanelLight)
+		row.Size = UDim2.new(1, -8, 0, 44)
+		row.LayoutOrder = index
+		row.Text = ""
+
+		local name = label(row, "Name", target.name, 14, COLORS.Text)
+		name.Size = UDim2.new(0.7, -8, 1, 0)
+		name.Position = UDim2.new(0, 8, 0, 0)
+		name.TextTruncate = Enum.TextTruncate.AtEnd
+
+		local pos = label(row, "Pos", `{target.position}/25`, 14, COLORS.Muted)
+		pos.Size = UDim2.new(0.28, 0, 1, 0)
+		pos.Position = UDim2.new(0.7, 0, 0, 0)
+		pos.TextXAlignment = Enum.TextXAlignment.Right
+
+		row.Activated:Connect(function()
+			closeTargetPanel()
+			if targetHandler then
+				targetHandler(target.userId)
+			end
+		end)
+	end
+end
+
+local function makeTargetPanel()
+	targetPanel = frame(root, "TargetPanel", COLORS.Panel, 0.03)
+	targetPanel.Size = UDim2.new(0.22, 0, 0.42, 0)
+	targetPanel.Position = UDim2.new(0.61, 0, 0.24, 0)
+	targetPanel.Visible = false
+	corner(targetPanel, 12)
+	stroke(targetPanel, COLORS.Orange, 1.5)
+
+	local header = label(targetPanel, "Header", "CHOOSE TARGET", 15, COLORS.Orange)
+	header.Size = UDim2.new(1, -16, 0, 28)
+	header.Position = UDim2.new(0, 8, 0, 4)
+	header.TextScaled = true
+
+	targetHint = label(targetPanel, "Hint", "Pick one opponent", 12, COLORS.Muted)
+	targetHint.Size = UDim2.new(1, -16, 0, 20)
+	targetHint.Position = UDim2.new(0, 8, 0, 30)
+	targetHint.TextXAlignment = Enum.TextXAlignment.Center
+	targetHint.TextScaled = true
+
+	targetList = Instance.new("ScrollingFrame")
+	targetList.Name = "List"
+	targetList.BackgroundTransparency = 1
+	targetList.BorderSizePixel = 0
+	targetList.Size = UDim2.new(1, -8, 1, -58)
+	targetList.Position = UDim2.new(0, 4, 0, 54)
+	targetList.CanvasSize = UDim2.new(0, 0, 0, 0)
+	targetList.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	targetList.ScrollBarThickness = 4
+	targetList.Parent = targetPanel
+
+	local layout = Instance.new("UIListLayout")
+	layout.Padding = UDim.new(0, 5)
+	layout.SortOrder = Enum.SortOrder.LayoutOrder
+	layout.Parent = targetList
+end
+
+local function paintAnswers(enabled)
+	answerEnabled = enabled
+	for _, button in ipairs({ trueButton, falseButton }) do
+		button.BackgroundTransparency = if enabled then 0.05 else 0.55
+		button.TextTransparency = if enabled then 0 else 0.4
+		button.AutoButtonColor = enabled
+	end
+end
+
+local function makeQuestionPanel()
+	questionPanel = frame(root, "Question", COLORS.Panel, 0.03)
+	questionPanel.Size = UDim2.new(0.68, 0, 0.33, 0)
+	questionPanel.Position = UDim2.new(0.16, 0, 0.65, 0)
+	questionPanel.Visible = false
+	corner(questionPanel, 14)
+	stroke(questionPanel, COLORS.Gold, 1.2)
+
+	categoryLabel = label(questionPanel, "Category", "CATEGORY", 14, COLORS.Gold)
+	categoryLabel.Size = UDim2.new(0.36, -12, 0, 20)
+	categoryLabel.Position = UDim2.new(0, 12, 0, 8)
+	categoryLabel.TextScaled = true
+
+	positionLabel = label(questionPanel, "Position", "POSITION 0 / 25", 13, COLORS.Muted)
+	positionLabel.Size = UDim2.new(0.3, 0, 0, 20)
+	positionLabel.Position = UDim2.new(0.35, 0, 0, 8)
+	positionLabel.TextXAlignment = Enum.TextXAlignment.Center
+	positionLabel.TextScaled = true
+
+	timerLabel = label(questionPanel, "Timer", "7.0", 22, COLORS.Gold)
+	timerLabel.Size = UDim2.new(0.2, -12, 0, 24)
+	timerLabel.Position = UDim2.new(0.8, 0, 0, 4)
+	timerLabel.TextXAlignment = Enum.TextXAlignment.Right
+	timerLabel.TextScaled = true
+
+	local timerBack = frame(questionPanel, "TimerBack", COLORS.PanelLight, 0.05)
+	timerBack.Size = UDim2.new(1, -24, 0, 5)
+	timerBack.Position = UDim2.new(0, 12, 0, 31)
+	corner(timerBack, 4)
+
+	timerFill = frame(timerBack, "Fill", COLORS.Gold, 0)
+	timerFill.Size = UDim2.fromScale(1, 1)
+	corner(timerFill, 4)
+
+	escapeLabel = label(
+		questionPanel,
+		"Escape",
+		"ESCAPE NOW: next landing must be a safe platform",
+		13,
+		COLORS.Orange
+	)
+	escapeLabel.Size = UDim2.new(1, -24, 0, 18)
+	escapeLabel.Position = UDim2.new(0, 12, 0, 40)
+	escapeLabel.TextXAlignment = Enum.TextXAlignment.Center
+	escapeLabel.TextScaled = true
+	escapeLabel.Visible = false
+
+	statementLabel = label(questionPanel, "Statement", "", 24, COLORS.Text)
+	statementLabel.Size = UDim2.new(1, -32, 0.48, 0)
+	statementLabel.Position = UDim2.new(0, 16, 0.24, 0)
+	statementLabel.TextXAlignment = Enum.TextXAlignment.Center
+	statementLabel.TextYAlignment = Enum.TextYAlignment.Center
+	statementLabel.TextWrapped = true
+	statementLabel.TextScaled = true
+
+	answerRow = frame(questionPanel, "Answers", COLORS.Panel, 1)
+	answerRow.BackgroundTransparency = 1
+	answerRow.Size = UDim2.new(1, -24, 0.24, 0)
+	answerRow.Position = UDim2.new(0, 12, 0.73, 0)
+
+	trueButton = textButton(answerRow, "True", "TRUE", COLORS.Green)
+	trueButton.Size = UDim2.new(0.49, 0, 1, 0)
+	trueButton.Position = UDim2.new(0, 0, 0, 0)
+
+	falseButton = textButton(answerRow, "False", "FALSE", COLORS.Red)
+	falseButton.Size = UDim2.new(0.49, 0, 1, 0)
+	falseButton.Position = UDim2.new(0.51, 0, 0, 0)
+
+	trueButton.Activated:Connect(function()
+		if answerEnabled and not submitted then
+			submitted = true
+			paintAnswers(false)
+			if answerHandler then
+				answerHandler(true)
+			end
+		end
+	end)
+
+	falseButton.Activated:Connect(function()
+		if answerEnabled and not submitted then
+			submitted = true
+			paintAnswers(false)
+			if answerHandler then
+				answerHandler(false)
+			end
+		end
+	end)
+end
+
+local function makeOverlays()
+	startOverlay = frame(root, "StartOverlay", COLORS.Dark, 0.08)
+	startOverlay.Size = UDim2.fromScale(1, 1)
+	startOverlay.Position = UDim2.fromScale(0, 0)
+	startOverlay.Visible = true
+
+	local startTitle = label(startOverlay, "StartTitle", "RANKED RACE", 52, COLORS.Gold)
+	startTitle.Size = UDim2.new(1, 0, 0.16, 0)
+	startTitle.Position = UDim2.new(0, 0, 0.36, 0)
+	startTitle.TextXAlignment = Enum.TextXAlignment.Center
+	startTitle.TextScaled = true
+
+	local startSub = label(
+		startOverlay,
+		"StartSub",
+		"Answer correctly to race forward. Do not get left behind.",
+		18,
+		COLORS.Muted
+	)
+	startSub.Size = UDim2.new(1, 0, 0.08, 0)
+	startSub.Position = UDim2.new(0, 0, 0.52, 0)
+	startSub.TextXAlignment = Enum.TextXAlignment.Center
+	startSub.TextScaled = true
+
+	feedbackPanel = frame(root, "Feedback", COLORS.Panel, 0.03)
+	feedbackPanel.Size = UDim2.new(0.36, 0, 0.15, 0)
+	feedbackPanel.Position = UDim2.new(0.32, 0, 0.43, 0)
+	feedbackPanel.Visible = false
+	corner(feedbackPanel, 12)
+	stroke(feedbackPanel, COLORS.Gold, 1)
+
+	feedbackTitle = label(feedbackPanel, "Title", "", 26, COLORS.Text)
+	feedbackTitle.Size = UDim2.new(1, -20, 0.58, 0)
+	feedbackTitle.Position = UDim2.new(0, 10, 0, 4)
+	feedbackTitle.TextXAlignment = Enum.TextXAlignment.Center
+	feedbackTitle.TextScaled = true
+
+	feedbackSub = label(feedbackPanel, "Sub", "", 13, COLORS.Muted)
+	feedbackSub.Size = UDim2.new(1, -20, 0.36, 0)
+	feedbackSub.Position = UDim2.new(0, 10, 0.6, 0)
+	feedbackSub.TextXAlignment = Enum.TextXAlignment.Center
+	feedbackSub.TextScaled = true
+
+	eliminatedOverlay = frame(root, "Eliminated", COLORS.Dark, 0.06)
+	eliminatedOverlay.Size = UDim2.fromScale(1, 1)
+	eliminatedOverlay.Position = UDim2.fromScale(0, 0)
+	eliminatedOverlay.Visible = false
+
+	local eliminatedTitle = label(eliminatedOverlay, "Title", "ELIMINATED", 58, COLORS.Red)
+	eliminatedTitle.Size = UDim2.new(1, 0, 0.16, 0)
+	eliminatedTitle.Position = UDim2.new(0, 0, 0.38, 0)
+	eliminatedTitle.TextXAlignment = Enum.TextXAlignment.Center
+	eliminatedTitle.TextScaled = true
+
+	eliminatedReason = label(eliminatedOverlay, "Reason", "Returning to lobby...", 18, COLORS.Muted)
+	eliminatedReason.Size = UDim2.new(1, 0, 0.08, 0)
+	eliminatedReason.Position = UDim2.new(0, 0, 0.54, 0)
+	eliminatedReason.TextXAlignment = Enum.TextXAlignment.Center
+	eliminatedReason.TextScaled = true
+end
+
+local function makeResults()
+	resultsPanel = frame(root, "Results", COLORS.Panel, 0.03)
+	resultsPanel.Size = UDim2.new(0.52, 0, 0.68, 0)
+	resultsPanel.Position = UDim2.new(0.24, 0, 0.16, 0)
+	resultsPanel.Visible = false
+	corner(resultsPanel, 16)
+	stroke(resultsPanel, COLORS.Gold, 1.5)
+
+	resultsTitle = label(resultsPanel, "Title", "RACE RESULTS", 30, COLORS.Gold)
+	resultsTitle.Size = UDim2.new(1, -24, 0, 38)
+	resultsTitle.Position = UDim2.new(0, 12, 0, 8)
+	resultsTitle.TextXAlignment = Enum.TextXAlignment.Center
+	resultsTitle.TextScaled = true
+
+	resultsWinner = label(resultsPanel, "Winner", "", 18, COLORS.Text)
+	resultsWinner.Size = UDim2.new(1, -24, 0, 32)
+	resultsWinner.Position = UDim2.new(0, 12, 0, 44)
+	resultsWinner.TextXAlignment = Enum.TextXAlignment.Center
+	resultsWinner.TextScaled = true
+
+	resultsList = Instance.new("ScrollingFrame")
+	resultsList.Name = "List"
+	resultsList.BackgroundTransparency = 1
+	resultsList.BorderSizePixel = 0
+	resultsList.Position = UDim2.new(0, 12, 0, 82)
+	resultsList.Size = UDim2.new(1, -24, 1, -126)
+	resultsList.CanvasSize = UDim2.new(0, 0, 0, 0)
+	resultsList.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	resultsList.ScrollBarThickness = 5
+	resultsList.Parent = resultsPanel
+
+	local layout = Instance.new("UIListLayout")
+	layout.Padding = UDim.new(0, 6)
+	layout.SortOrder = Enum.SortOrder.LayoutOrder
+	layout.Parent = resultsList
+
+	resultsCountdown = label(resultsPanel, "Countdown", "Returning in 6", 13, COLORS.Muted)
+	resultsCountdown.Size = UDim2.new(1, -24, 0, 22)
+	resultsCountdown.Position = UDim2.new(0, 12, 1, -28)
+	resultsCountdown.TextXAlignment = Enum.TextXAlignment.Center
+	resultsCountdown.TextScaled = true
+end
+
+local function build()
+	if built then
+		return
+	end
+	built = true
+
+	local playerGui = localPlayer:WaitForChild("PlayerGui")
+	local old = playerGui:FindFirstChild("RankedRaceUI")
+	if old then
+		old:Destroy()
+	end
+
+	screenGui = Instance.new("ScreenGui")
+	screenGui.Name = "RankedRaceUI"
+	screenGui.ResetOnSpawn = false
+	screenGui.IgnoreGuiInset = true
+	screenGui.DisplayOrder = 50
+	screenGui.Parent = playerGui
+
+	root = frame(screenGui, "Root", COLORS.Panel, 1)
+	root.Size = UDim2.fromScale(1, 1)
+	root.BackgroundTransparency = 1
+	root.Visible = false
+
+	makeTopBar()
+	makeTrack()
+	makeRacePanel()
+	makePowerups()
+	makeTargetPanel()
+	makeQuestionPanel()
+	makeOverlays()
+	makeResults()
+
+	selfButton.Activated:Connect(function()
+		if powerupHandler then
+			powerupHandler("SelfBuff", nil)
+		end
+	end)
+
+	targetButton.Activated:Connect(function()
+		if #latestTargets == 0 then
+			if powerupHandler then
+				powerupHandler("TargetedDebuff", nil)
+			end
+			return
+		end
+		rebuildTargets(latestTargets)
+		targetPanel.Visible = not targetPanel.Visible
+	end)
+
+	globalButton.Activated:Connect(function()
+		if powerupHandler then
+			powerupHandler("GlobalDebuff", nil)
+		end
+	end)
+
+	RunService.RenderStepped:Connect(function()
+		if not root or not root.Visible then
+			return
+		end
+
+		if questionVisible and currentExpiresAt > 0 then
+			local remaining = math.max(0, currentExpiresAt - workspace:GetServerTimeNow())
+			timerLabel.Text = formatSeconds(remaining)
+			local ratio = if currentDuration > 0 then math.clamp(remaining / currentDuration, 0, 1) else 0
+			timerFill.Size = UDim2.fromScale(ratio, 1)
+			if remaining <= 3 then
+				timerLabel.TextColor3 = COLORS.Red
+				timerFill.BackgroundColor3 = COLORS.Red
+			elseif remaining <= 5 then
+				timerLabel.TextColor3 = COLORS.Orange
+				timerFill.BackgroundColor3 = COLORS.Orange
+			else
+				timerLabel.TextColor3 = COLORS.Gold
+				timerFill.BackgroundColor3 = COLORS.Gold
+			end
+			if remaining <= 0 and answerEnabled then
+				paintAnswers(false)
+			end
+		end
+
+		if latestGlobalCooldownEndsAt > 0 then
+			local remaining = math.max(0, latestGlobalCooldownEndsAt - workspace:GetServerTimeNow())
+			if remaining > 0 then
+				globalCooldownLabel.Text = `Global cooldown: {math.ceil(remaining)}s`
+				globalCooldownLabel.TextColor3 = COLORS.Orange
+			else
+				latestGlobalCooldownEndsAt = 0
+				globalCooldownLabel.TextColor3 = COLORS.Muted
+			end
+		end
+
+		if resultsVisible and resultsDeadline > 0 then
+			local remaining = math.max(0, resultsDeadline - workspace:GetServerTimeNow())
+			resultsCountdown.Text = `Returning to lobby in {math.ceil(remaining)}`
+		end
+	end)
+end
+
+-- ---------------------------------------------------------------------------
+-- Public API
+-- ---------------------------------------------------------------------------
+
+function RankedRaceUIController.Init()
+	build()
+end
+
+function RankedRaceUIController.SetAnswerHandler(handler)
+	answerHandler = handler
+end
+
+function RankedRaceUIController.SetPowerupHandler(handler)
+	powerupHandler = handler
+end
+
+function RankedRaceUIController.SetTargetHandler(handler)
+	targetHandler = handler
+end
+
+function RankedRaceUIController.ShowStarting(payload)
+	build()
+	root.Visible = true
+	startOverlay.Visible = true
+	eliminatedOverlay.Visible = false
+	resultsPanel.Visible = false
+	questionPanel.Visible = false
+	questionVisible = false
+	targetPanel.Visible = false
+	phaseLabel.Text = "GET READY"
+	phaseLabel.TextColor3 = COLORS.Gold
+	if payload and payload.finishPosition then
+		peakLabel.Text = `Answer TRUE or FALSE. First to {payload.finishPosition} wins.`
+	end
+end
+
+function RankedRaceUIController.ShowRace()
+	build()
+	root.Visible = true
+	startOverlay.Visible = false
+end
+
+function RankedRaceUIController.SetRaceState(payload)
+	build()
+	if type(payload) ~= "table" then
+		return
+	end
+
+	root.Visible = true
+	globalLabel.Text = `PEAK {payload.globalPeak or 0} / {payload.finishPosition or 25}`
+	thresholdLabel.Text = `CRUMBLE BELOW {payload.destructionThreshold or 0}`
+
+	if payload.phase == "STARTING" then
+		phaseLabel.Text = "GET READY"
+		phaseLabel.TextColor3 = COLORS.Gold
+	elseif payload.phase == "RUNNING" then
+		phaseLabel.Text = "LIVE"
+		phaseLabel.TextColor3 = COLORS.Green
+	elseif payload.phase == "RESULTS" then
+		phaseLabel.Text = "FINISHED"
+		phaseLabel.TextColor3 = COLORS.Gold
+	end
+
+	local platforms = payload.platforms or {}
+	for index, state in ipairs(platforms) do
+		local segment = segments[index]
+		if segment then
+			if state == "Intact" then
+				segment.BackgroundColor3 = COLORS.Green
+			elseif state == "Unstable" then
+				segment.BackgroundColor3 = COLORS.Orange
+			elseif state == "Crumbled" then
+				segment.BackgroundColor3 = COLORS.Dark
+			end
+		end
+	end
+
+	if markerLayer then
+		for _, child in ipairs(markerLayer:GetChildren()) do
+			if child:IsA("Frame") then
+				child:Destroy()
+			end
+		end
+
+		local trackLength = payload.finishPosition or 25
+		for index, player in ipairs(payload.players or {}) do
+			local marker = frame(markerLayer, `Player_{player.userId}`, COLORS.Blue, 0)
+			marker.Size = UDim2.fromOffset(20, 20)
+			marker.AnchorPoint = Vector2.new(0.5, 0.5)
+			local ratio = math.clamp((player.position or 0) / trackLength, 0, 1)
+			local row = (index - 1) % 3
+			marker.Position = UDim2.new(ratio, 0, 0.2 + row * 0.28, 0)
+			corner(marker, 10)
+
+			local isLocal = player.userId == localPlayer.UserId
+			if player.isWinner then
+				marker.BackgroundColor3 = COLORS.Gold
+			elseif isLocal then
+				marker.BackgroundColor3 = COLORS.Blue
+			elseif player.status == "Eliminated" or player.status == "Disconnected" then
+				marker.BackgroundColor3 = COLORS.Red
+			else
+				marker.BackgroundColor3 = COLORS.PanelLight
+			end
+
+			local initials = label(marker, "Initial", string.sub(player.name or "?", 1, 1), 10, COLORS.Text)
+			initials.Size = UDim2.fromScale(1, 1)
+			initials.TextXAlignment = Enum.TextXAlignment.Center
+			initials.TextScaled = true
+
+			if isLocal then
+				local outline = Instance.new("UIStroke")
+				outline.Color = COLORS.Text
+				outline.Thickness = 2
+				outline.Parent = marker
+			end
+		end
+	end
+
+	rebuildRacers(payload.players or {})
+end
+
+function RankedRaceUIController.ShowQuestion(payload)
+	build()
+	if type(payload) ~= "table" then
+		return
+	end
+
+	root.Visible = true
+	startOverlay.Visible = false
+	eliminatedOverlay.Visible = false
+	questionPanel.Visible = true
+	questionVisible = true
+	submitted = false
+
+	currentExpiresAt = payload.expiresAt or 0
+	currentDuration = math.max(payload.duration or 1, 0.1)
+
+	categoryLabel.Text = string.upper(payload.category or "TRUE OR FALSE")
+	positionLabel.Text = `POSITION {payload.position or 0} / 25`
+	statementLabel.Text = payload.statement or ""
+	timerLabel.Text = formatSeconds(currentDuration)
+	timerFill.Size = UDim2.fromScale(1, 1)
+	escapeLabel.Visible = payload.escapeRequired == true
+
+	local modifiers = payload.modifiers or {}
+	if #modifiers > 0 then
+		local total = 0
+		for _, modifier in ipairs(modifiers) do
+			total += modifier.modifier or 0
+		end
+		categoryLabel.Text = string.format("%s  ·  MODIFIER %+d", categoryLabel.Text, total)
+	end
+
+	paintAnswers(true)
+	closeTargetPanel()
+end
+
+function RankedRaceUIController.SetAnswersEnabled(enabled)
+	if not built then
+		return
+	end
+	paintAnswers(enabled)
+end
+
+function RankedRaceUIController.ShowFeedback(payload)
+	if not built or type(payload) ~= "table" then
+		return
+	end
+
+	paintAnswers(false)
+	questionVisible = false
+	timerLabel.Text = "—"
+
+	feedbackToken += 1
+	local token = feedbackToken
+
+	feedbackPanel.Visible = true
+	feedbackPanel.BackgroundTransparency = 0.03
+	feedbackTitle.TextTransparency = 0
+	feedbackSub.TextTransparency = 0
+
+	if payload.eliminated then
+		feedbackTitle.Text = "ELIMINATED"
+		feedbackTitle.TextColor3 = COLORS.Red
+	elseif payload.reachedFinish then
+		feedbackTitle.Text = "FINISH!"
+		feedbackTitle.TextColor3 = COLORS.Gold
+	elseif payload.isCorrect then
+		feedbackTitle.Text = string.format("CORRECT  %+d", payload.finalMovement or 0)
+		feedbackTitle.TextColor3 = COLORS.Green
+	elseif payload.timedOut then
+		feedbackTitle.Text = string.format("TIME'S UP  %+d", payload.finalMovement or 0)
+		feedbackTitle.TextColor3 = COLORS.Red
+	else
+		feedbackTitle.Text = string.format("WRONG  %+d", payload.finalMovement or 0)
+		feedbackTitle.TextColor3 = COLORS.Red
+	end
+
+	local parts = {}
+	table.insert(parts, `{payload.fromPosition or 0} → {payload.targetPosition or 0}`)
+	table.insert(parts, `Answer: {if payload.correctAnswer then "TRUE" else "FALSE"}`)
+	if payload.landingState == "Unstable" then
+		table.insert(parts, "UNSTABLE — escape next question")
+	elseif payload.landingState == "Crumbled" then
+		table.insert(parts, "CRUMBLED PLATFORM")
+	elseif payload.escapeCleared then
+		table.insert(parts, "Escape successful")
+	end
+	feedbackSub.Text = table.concat(parts, "  ·  ")
+
+	task.delay(2.1, function()
+		if token ~= feedbackToken then
+			return
+		end
+		TweenService:Create(feedbackPanel, TweenInfo.new(0.25), { BackgroundTransparency = 1 }):Play()
+		TweenService:Create(feedbackTitle, TweenInfo.new(0.25), { TextTransparency = 1 }):Play()
+		local tween = TweenService:Create(feedbackSub, TweenInfo.new(0.25), { TextTransparency = 1 })
+		tween:Play()
+		tween.Completed:Wait()
+		if token == feedbackToken then
+			feedbackPanel.Visible = false
+		end
+	end)
+end
+
+function RankedRaceUIController.SetPowerupState(payload)
+	build()
+	if type(payload) ~= "table" then
+		return
+	end
+
+	selfCount.Text = tostring(payload.selfBuff or 0)
+	targetCount.Text = tostring(payload.targetedDebuff or 0)
+	globalCount.Text = string.format("%d/%d", payload.globalCharges or 0, payload.globalMaxCharges or 3)
+	latestTargets = payload.targets or {}
+	latestGlobalCooldownEndsAt = payload.globalCooldownEndsAt or 0
+
+	local globalRemaining = payload.globalCooldownRemaining or 0
+	if globalRemaining > 0 then
+		globalCooldownLabel.Text = `Global cooldown: {math.ceil(globalRemaining)}s`
+		globalCooldownLabel.TextColor3 = COLORS.Orange
+	else
+		globalCooldownLabel.Text = string.format(
+			"Global shared: %d / %d",
+			payload.globalCharges or 0,
+			payload.globalMaxCharges or 3
+		)
+		globalCooldownLabel.TextColor3 = COLORS.Muted
+	end
+
+	if targetPanel.Visible then
+		rebuildTargets(latestTargets)
+	end
+end
+
+function RankedRaceUIController.ShowEliminated(payload)
+	build()
+	questionPanel.Visible = false
+	questionVisible = false
+	feedbackPanel.Visible = false
+	closeTargetPanel()
+	eliminatedOverlay.Visible = true
+	eliminatedReason.Text = if payload and payload.reason
+		then `{payload.reason}  ·  Returning to lobby...`
+		else "Returning to lobby..."
+end
+
+function RankedRaceUIController.ShowResults(payload)
+	build()
+	if type(payload) ~= "table" then
+		return
+	end
+
+	startOverlay.Visible = false
+	eliminatedOverlay.Visible = false
+	questionPanel.Visible = false
+	questionVisible = false
+	feedbackPanel.Visible = false
+	closeTargetPanel()
+	resultsPanel.Visible = true
+	resultsVisible = true
+	resultsDeadline = payload.resultsDeadline or 0
+
+	if payload.winnerUserId then
+		local winnerName = "Unknown"
+		for _, entry in ipairs(payload.rankings or {}) do
+			if entry.userId == payload.winnerUserId then
+				winnerName = entry.name
+				break
+			end
+		end
+		local reason = if payload.endReason == "LAST_PLAYER_STANDING"
+			then "Last player standing"
+			else "First to finish"
+		resultsTitle.Text = "RACE COMPLETE"
+		resultsWinner.Text = `WINNER: {winnerName}  ·  {reason}`
+		resultsWinner.TextColor3 = COLORS.Gold
+	else
+		resultsTitle.Text = "NO WINNER"
+		resultsWinner.Text = "Every racer was eliminated or disconnected."
+		resultsWinner.TextColor3 = COLORS.Red
+	end
+
+	for _, child in ipairs(resultsList:GetChildren()) do
+		if child:IsA("GuiObject") then
+			child:Destroy()
+		end
+	end
+
+	for _, entry in ipairs(payload.rankings or {}) do
+		local row = frame(resultsList, `Result_{entry.rank}`, COLORS.PanelLight, 0.12)
+		row.Size = UDim2.new(1, -8, 0, 46)
+		row.LayoutOrder = entry.rank
+		corner(row, 8)
+
+		local color = COLORS.Text
+		if entry.isWinner then
+			color = COLORS.Gold
+		elseif entry.status == "Eliminated" then
+			color = COLORS.Red
+		end
+
+		local rank = label(row, "Rank", `#{entry.rank}`, 16, color)
+		rank.Size = UDim2.new(0.12, 0, 1, 0)
+		rank.Position = UDim2.new(0, 8, 0, 0)
+		rank.TextXAlignment = Enum.TextXAlignment.Center
+
+		local name = label(row, "Name", entry.name, 15, color)
+		name.Size = UDim2.new(0.55, -8, 1, 0)
+		name.Position = UDim2.new(0.14, 0, 0, 0)
+		name.TextTruncate = Enum.TextTruncate.AtEnd
+
+		local info = label(
+			row,
+			"Info",
+			string.format("%d/25 · %d correct", entry.position or 0, entry.correctAnswers or 0),
+			13,
+			COLORS.Muted
+		)
+		info.Size = UDim2.new(0.3, -8, 1, 0)
+		info.Position = UDim2.new(0.7, 0, 0, 0)
+		info.TextXAlignment = Enum.TextXAlignment.Right
+		info.TextScaled = true
+	end
+end
+
+function RankedRaceUIController.ShowToast(payload)
+	if not built or type(payload) ~= "table" then
+		return
+	end
+	if payload.kind == "PowerupRejected" then
+		feedbackToken += 1
+		local token = feedbackToken
+		feedbackPanel.Visible = true
+		feedbackTitle.Text = "POWER-UP REJECTED"
+		feedbackTitle.TextColor3 = COLORS.Red
+		feedbackSub.Text = tostring(payload.reason or "Unavailable")
+		task.delay(1.6, function()
+			if token == feedbackToken then
+				feedbackPanel.Visible = false
+			end
+		end)
+	elseif payload.kind == "PowerupUsed" or payload.kind == "PowerupEarned" then
+		feedbackToken += 1
+		local token = feedbackToken
+		feedbackPanel.Visible = true
+		feedbackTitle.Text = if payload.kind == "PowerupEarned" then "POWER-UP EARNED" else "POWER-UP"
+		feedbackTitle.TextColor3 = COLORS.Gold
+		feedbackSub.Text = payload.message or ""
+		task.delay(1.6, function()
+			if token == feedbackToken then
+				feedbackPanel.Visible = false
+			end
+		end)
+	elseif payload.kind == "PlatformWarning" then
+		-- The track itself is the warning; the progress bar updates immediately.
+		peakLabel.Text = `Warning: platforms below {payload.threshold or 0} are unstable`
+	elseif payload.kind == "PlatformCrumbled" then
+		peakLabel.Text = `Platform {payload.position or 0} crumbled`
+	elseif payload.kind == "GlobalCooldownReset" then
+		peakLabel.Text = tostring(payload.message or "")
+	end
+end
+
+function RankedRaceUIController.Close()
+	if not built then
+		return
+	end
+	root.Visible = false
+	startOverlay.Visible = false
+	eliminatedOverlay.Visible = false
+	resultsPanel.Visible = false
+	feedbackPanel.Visible = false
+	questionPanel.Visible = false
+	targetPanel.Visible = false
+	questionVisible = false
+	resultsVisible = false
+	submitted = false
+	answerEnabled = false
+	currentExpiresAt = 0
+	currentDuration = 0
+	resultsDeadline = 0
+	latestTargets = {}
+end
+
+return RankedRaceUIController
+]]></ProtectedString>
+					</Properties>
+				</Item>
+				<Item class="ModuleScript" referent="RBX50">
 					<Properties>
 						<string name="Name">UIController</string>
 						<bool name="Disabled">false</bool>
@@ -6233,7 +10350,7 @@ return UIController
 					</Properties>
 				</Item>
 			</Item>
-			<Item class="LocalScript" referent="RBX40">
+			<Item class="LocalScript" referent="RBX51">
 				<Properties>
 					<string name="Name">GameBootstrap</string>
 					<bool name="Disabled">false</bool>
@@ -6252,24 +10369,26 @@ local EffectsController = require(Controllers:WaitForChild("EffectsController"))
 local QuestionController = require(Controllers:WaitForChild("QuestionController"))
 local MatchController = require(Controllers:WaitForChild("MatchController"))
 local LobbyController = require(Controllers:WaitForChild("LobbyController"))
+local RankedRaceController = require(Controllers:WaitForChild("RankedRaceController"))
 
 AudioController.Init()
 EffectsController.Init(UIController)
 QuestionController.Init(UIController, AudioController)
 MatchController.Init(UIController, AudioController)
 LobbyController.Init(UIController)
+RankedRaceController.Init(UIController, AudioController)
 ]]></ProtectedString>
 				</Properties>
 			</Item>
 		</Item>
 	</Item>
-	<Item class="Players" referent="RBX41">
+	<Item class="Players" referent="RBX52">
 		<Properties>
 			<string name="Name">Players</string>
 			<bool name="CharacterAutoLoads">true</bool>
 		</Properties>
 	</Item>
-	<Item class="SoundService" referent="RBX42">
+	<Item class="SoundService" referent="RBX53">
 		<Properties>
 			<string name="Name">SoundService</string>
 		</Properties>

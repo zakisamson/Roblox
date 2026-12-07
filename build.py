@@ -9,11 +9,8 @@ The generated .rbxlx can be opened directly in Roblox Studio
 
 Instance mapping:
     src/shared/**        -> ReplicatedStorage.Shared
-    src/server/Main.server.lua -> ServerScriptService.Main        (Script)
-    src/server/**.server.lua   -> ServerScriptService.**           (Script)
-    src/server/**.lua          -> ServerScriptService.**           (ModuleScript)
-    src/client/GameBootstrap.client.lua -> StarterPlayer.StarterPlayerScripts.GameBootstrap (LocalScript)
-    src/client/Controllers/*.lua        -> StarterPlayer.StarterPlayerScripts.Controllers.* (ModuleScript)
+    src/server/**        -> ServerScriptService.Server.** (matches default.project.json)
+    src/client/**        -> StarterPlayer.StarterPlayerScripts.**
 """
 
 from __future__ import annotations
@@ -141,7 +138,9 @@ def build() -> None:
     replicated.children.append(shared)
 
     server_scripts = Node("ServerScriptService", "ServerScriptService")
-    add_tree(server_scripts, SRC / "server")
+    server_root = folder("Server")
+    add_tree(server_root, SRC / "server")
+    server_scripts.children.append(server_root)
 
     starter_player = Node("StarterPlayer", "StarterPlayer")
     starter_player_scripts = Node("StarterPlayerScripts", "StarterPlayerScripts")

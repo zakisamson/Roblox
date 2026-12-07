@@ -7,6 +7,8 @@ Implementasi dari:
 - `True_or_False_Lobby_Mode_Selection_SDD_v1.0.md` — lobby sosial, platform
   mode fisik, queue per mode, Ready/Unready eksplisit, countdown, lock, dan
   dispatch ke match.
+- `True or False: Ranked Race PRD v1.0` — race progres 0–25, soal independen,
+  platform runtuh, power-up, First to Finish / Last Player Standing.
 
 Server sepenuhnya authoritative: posisi platform, isi queue, countdown,
 roster, dan hasil match semuanya diputuskan server.
@@ -86,7 +88,7 @@ roster, dan hasil match semuanya diputuskan server.
 |---|---|---|---|
 | `BattleGround` | Battle Ground | 3 HP, tanpa recovery, menang saat tersisa 1 | 8–20, 15s (full 5s) |
 | `CasualStage` | Casual Stage | 3 HP, recovery, berakhir di top-3 | 2–20, 15s (full 5s) |
-| `RankedRace` | Ranked Race | Aturan casual, statistik terpisah | 2–20, 15s (full 5s) |
+| `RankedRace` | Ranked Race | Race progres 0–25, soal independen, platform runtuh, power-up | 2–20, 15s (full 5s) |
 
 Angka selain target Battle Ground adalah placeholder untuk playtesting
 (SDD Lobby §6). Semua angka ada di `src/shared/ModeConfig.lua`.
@@ -106,6 +108,8 @@ src/
 ├── shared/                     → ReplicatedStorage.Shared
 │   ├── GameConfig.lua          Match, timing, hardening lobby
 │   ├── ModeConfig.lua          ModeId, queue, platform, gameplay per mode
+│   ├── RankedRaceConfig.lua    Semua parameter Ranked Race
+│   ├── RankedRaceMath.lua      Kalkulasi murni Ranked Race
 │   ├── RoundConfig.lua         5 ronde + distribusi kesulitan
 │   ├── ThemeConfig.lua         Tema arena/lobby
 │   ├── Net.lua                 Pembuatan & akses RemoteEvent
@@ -114,6 +118,11 @@ src/
 ├── server/                     → ServerScriptService.Server
 │   ├── Main.server.lua         Bootstrap + remote handlers
 │   ├── MapBuilder.lua          Lobby, platform mode, arena, sniper tower
+│   ├── RankedRace/             Ranked Race prototype (terpisah dari match biasa)
+│   │   ├── RankedRaceService.lua   Match, soal independen, movement, winner
+│   │   ├── MapService.lua          Track 0–25 + lifecycle platform
+│   │   ├── QuestionService.lua     Pemilihan soal per pemain
+│   │   └── EffectService.lua       Effect queue + counter Global Debuff
 │   ├── Data/
 │   │   ├── QuestionBank.lua    72 soal (server-only, berisi answer key)
 │   │   └── Books.lua           Katalog reward Book
@@ -137,6 +146,8 @@ src/
         ├── LobbyController.lua     Remote lobby → UI, Ready/Unready
         ├── MatchController.lua     MatchUpdate / state / results
         ├── QuestionController.lua  Soal, tombol TRUE/FALSE, feedback
+        ├── RankedRaceController.lua    Remote race → UI
+        ├── RankedRaceUIController.lua  HUD race, track, power-up, results
         ├── EffectsController.lua   Tracer, impact, flash damage
         └── AudioController.lua     Sound opsional
 ```
@@ -158,6 +169,15 @@ src/
 | `EliminationEvent` | Server → semua | `{ playerUserId, name, remainingHealth, reason }` |
 | `ResultsUpdate` | Server → client | rankings, rank pemain, reward, statistik |
 | `SniperEvent` | Server → semua | efek visual (damage sudah diputuskan server) |
+| `RankedRaceLifecycle` | Server → peserta | STARTING / RUNNING / RESULTS / EXIT |
+| `RankedRaceState` | Server → peserta | posisi, status, peak, threshold, state platform |
+| `RankedRaceQuestion` | Server → 1 client | soal + deadline; answer key tidak dikirim |
+| `RankedRaceSubmitAnswer` | Client → Server | `{ questionId, answer }` |
+| `RankedRaceFeedback` | Server → client | hasil jawaban, movement, eliminasi |
+| `RankedRacePowerupState` | Server → client | charge, target list, cooldown global |
+| `RankedRaceUsePowerup` | Client → Server | `{ powerupId, targetUserId, requestId }` |
+| `RankedRaceResults` | Server → peserta | winner + ranking |
+| `RankedRaceEvent` | Server → peserta | toast power-up / platform / eliminasi |
 
 ---
 
@@ -173,6 +193,7 @@ src/
 | Rate limit Ready/Unready | `GameConfig.LobbyActionCooldown` |
 | Cooldown queue setelah match | `GameConfig.QueueCooldown` |
 | HP, poin, recovery | `GameConfig` |
+| Ranked Race (timer, movement, safety gap, power-up) | `src/shared/RankedRaceConfig.lua` |
 | Jumlah soal & timer ronde | `RoundConfig` |
 | Soal | `src/server/Data/QuestionBank.lua` |
 | Book reward | `src/server/Data/Books.lua`, `RewardService.lua` |
@@ -244,6 +265,9 @@ Keduanya menghasilkan struktur instance yang sama.
 - Match dijalankan serial (satu match aktif per server).
 - Cross-server matchmaking belum ada.
 - Party matchmaking belum ada.
+- Ranked Race multiplayer 2–8 client perlu playtest manual; smoke test
+  single-player dan unit test kalkulasi sudah lulus.
+- Ranked Race belum memakai paid purchase / Developer Product.
 - Book baru berupa data; belum ada model/koleksi 3D.
 - Analitik hanya ditulis ke Output Studio dan disimpan di memori.
 - Animasi sniper masih prosedural (tracer, impact, muzzle flash).
@@ -281,3 +305,7 @@ Keduanya menghasilkan struktur instance yang sama.
 - [x] Security: tipe payload, rate limit, platform check, satu queue
 - [x] Responsive HUD + kontrol sentuh
 - [x] Reconnect / late join aman
+- [x] Ranked Race: track 0–25, soal independen, timer per posisi
+- [x] Ranked Race: Global Peak, Safety Gap, platform Unstable/Crumbled
+- [x] Ranked Race: Self Buff, Targeted Debuff, Global Debuff shared counter
+- [x] Ranked Race: First to Finish, Last Player Standing, No Winner
