@@ -73,6 +73,21 @@ Aturan:
 - Akhiri task dengan commit berpesan jelas agar session lain punya titik
   sinkron. Jangan commit artefak build kecuali user meminta.
 
+## Commit
+
+- Jangan pernah commit tanpa persetujuan user.
+- Setelah menyelesaikan satu unit kerja, akhiri dengan ringkasan singkat +
+  usulan pesan commit, lalu tunggu user. Jangan commit sendiri.
+- Saat user menyetujui: `git status` dulu, stage path eksplisit
+  (`git add <file>`), jangan `git add -A` / `git add .`.
+- Jangan stage/commit perubahan milik session lain atau artefak build
+  (`TrueOrFalse.rbxlx`, `src/maps/*.rbxmx`).
+- Pesan: `<area>: <ringkasan imperatif>`.
+- Push hanya kalau user bilang push.
+- Checkpoint (sebelum refactor besar / ganti branch) boleh tanpa verifikasi;
+  commit final menunggu user sudah memverifikasi hasilnya.
+- Untuk rollback langkah kecil, pakai `/undo`, bukan git.
+
 ## Konvensi kode
 
 - Luau, server authoritative: keputusan game (posisi, queue, countdown, hasil
