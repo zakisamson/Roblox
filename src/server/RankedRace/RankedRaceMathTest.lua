@@ -46,6 +46,10 @@ function RankedRaceMathTest.Run(): (boolean, { string })
 	check("M07", Math.NextPosition(25, 1, 25), 25)
 	check("M08", Math.NextPosition(0, -2, 25), 0)
 	check("M09", Math.BaseMovement(false, true, Config.Movement), -2)
+	-- LateZone: only the final 5 logical positions use the -2 penalty.
+	check("M10-pos20", Math.IsLatePenaltyPosition(20, Config.Movement), false)
+	check("M10-pos21", Math.IsLatePenaltyPosition(21, Config.Movement), true)
+	check("M10-pos25", Math.IsLatePenaltyPosition(25, Config.Movement), true)
 
 	-- Crumbling thresholds: C01–C03, C13
 	check("C01", Math.DestructionThreshold(8, 7), 1)

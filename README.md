@@ -9,6 +9,9 @@ Implementasi dari:
   dispatch ke match.
 - `True or False: Ranked Race PRD v1.0` — race progres 0–25, soal independen,
   platform runtuh, power-up, First to Finish / Last Player Standing.
+- `True or False: Ranked Race Map Design PRD v1.0` — dua map Ranked Race
+  (**Straight Track** dan **Spiraling Tower**), 26 node logis 0–25, platform
+  runtuh berbasis Progress ID, map dipilih acak tiap match.
 
 Server sepenuhnya authoritative: posisi platform, isi queue, countdown,
 roster, dan hasil match semuanya diputuskan server.
@@ -16,9 +19,11 @@ roster, dan hasil match semuanya diputuskan server.
 **File siap buka:** `TrueOrFalse.rbxlx` — buka di Roblox Studio
 (File → Open from File), lalu tekan **Play**.
 
-> **Penting:** viewport di mode edit terlihat kosong. Lobby, platform mode,
-> arena, dan sniper tower dibuat oleh `MapBuilder` saat server mulai, jadi
-> baru muncul setelah **Play**. Ini bukan file rusak.
+> **Penting:** lobby, platform mode, dan arena dibuat oleh `MapBuilder` saat
+> server mulai, jadi baru muncul setelah **Play**. Namun **kedua map Ranked
+> Race sudah ada sebagai Instance di Workspace** (`Workspace.RankedRaceMaps`),
+> sehingga terlihat dan bisa diedit langsung di viewport/Explorer saat mode
+> edit. Ini bukan file rusak.
 >
 > Pesan `You must publish this place to the web to access DataStore` normal
 > untuk place lokal yang belum dipublish. Game tetap jalan; hanya statistik
@@ -88,7 +93,7 @@ roster, dan hasil match semuanya diputuskan server.
 |---|---|---|---|
 | `BattleGround` | Battle Ground | 3 HP, tanpa recovery, menang saat tersisa 1 | 8–20, 15s (full 5s) |
 | `CasualStage` | Casual Stage | 3 HP, recovery, berakhir di top-3 | 2–20, 15s (full 5s) |
-| `RankedRace` | Ranked Race | Race progres 0–25, soal independen, platform runtuh, power-up | 2–20, 15s (full 5s) |
+| `RankedRace` | Ranked Race | Race progres 0–25, soal independen, platform runtuh, power-up | 2–10, 15s (full 5s) |
 
 Angka selain target Battle Ground adalah placeholder untuk playtesting
 (SDD Lobby §6). Semua angka ada di `src/shared/ModeConfig.lua`.
@@ -115,12 +120,16 @@ src/
 │   ├── Net.lua                 Pembuatan & akses RemoteEvent
 │   └── Types.lua               Dokumentasi tipe Luau
 │
+├── maps/                       → Workspace.RankedRaceMaps.* (via Rojo)
+│   ├── StraightTrack.rbxmx     Map linear, 26 node di satu sumbu
+│   └── SpiralingTower.rbxmx    Map spiral vertikal + core dekoratif
+│
 ├── server/                     → ServerScriptService.Server
 │   ├── Main.server.lua         Bootstrap + remote handlers
 │   ├── MapBuilder.lua          Lobby, platform mode, arena, sniper tower
 │   ├── RankedRace/             Ranked Race prototype (terpisah dari match biasa)
 │   │   ├── RankedRaceService.lua   Match, soal independen, movement, winner
-│   │   ├── MapService.lua          Track 0–25 + lifecycle platform
+│   │   ├── MapService.lua          Load/validate map + lifecycle platform 0–25
 │   │   ├── QuestionService.lua     Pemilihan soal per pemain
 │   │   └── EffectService.lua       Effect queue + counter Global Debuff
 │   ├── Data/
@@ -194,6 +203,8 @@ src/
 | Cooldown queue setelah match | `GameConfig.QueueCooldown` |
 | HP, poin, recovery | `GameConfig` |
 | Ranked Race (timer, movement, safety gap, power-up) | `src/shared/RankedRaceConfig.lua` |
+| Daftar map Ranked Race & warna state | `RankedRaceConfig.Map.Maps` |
+| Geometri map Ranked Race | `Workspace.RankedRaceMaps` di Studio, atau `src/maps/*.rbxmx` |
 | Jumlah soal & timer ronde | `RoundConfig` |
 | Soal | `src/server/Data/QuestionBank.lua` |
 | Book reward | `src/server/Data/Books.lua`, `RewardService.lua` |
@@ -238,10 +249,47 @@ src/
 
 ---
 
-## 6. Build ulang
+## 6. Map Ranked Race
 
-`.rbxlx` dihasilkan dari source; jangan edit langsung di Studio jika ingin
-perubahan tersimpan di source.
+Kedua map berada di `Workspace.RankedRaceMaps` dan **sudah berupa Part/Model
+nyata di file**, jadi bisa dipilih, digeser, diwarnai, atau diganti modelnya
+langsung dari Studio tanpa perlu Play.
+
+| Model | Layout | Isi |
+|---|---|---|
+| `StraightTrack` | Linear sepanjang sumbu Z | `Start` 18×18, `Progress_01`–`Progress_24` 14×14, `Finish` 18×18, jarak antar-platform 15 stud |
+| `SpiralingTower` | Spiral naik 4 stud/node, radius 36 | 26 node spiral 14×14, core dekoratif non-collide, finish platform 22×2×22 |
+
+Setiap platform menyediakan slot spawn yang nyaman untuk **10 pemain**
+(grid 3 kolom × 4 baris, jarak 3 stud). Roster di atas 10 tetap memakai grid
+cadangan yang lebih rapat bila `MaxPlayers` dinaikkan lagi.
+
+Aturan implementasi:
+
+- Setiap node punya `ProgressId` (IntValue) 0–25 dan nama konsisten
+  `Start` / `Progress_NN` / `Finish`.
+- `MapService.LoadMap()` memvalidasi bahwa ID 0–25 ada tepat satu kali,
+  punya collision, dan finish adalah Progress 25. Jika gagal, match tidak
+  dimulai (`MAP_INVALID` / `MAP_MISSING`).
+- Setiap match memilih map secara acak lewat `MapService.LoadRandomMap()`.
+  Map yang tidak dipakai dipindahkan sementara ke `ServerStorage`
+  (tidak dihapus), sehingga bisa dipakai lagi match berikutnya.
+- Jika `Workspace.RankedRaceMaps` belum ada (misalnya Rojo baru menyinkronkan
+  script), MapService membangun layout yang sama saat runtime agar match
+  tetap bisa dimulai. Model hasil generator ini tidak menggantikan map
+  editable di file; begitu aset map tersinkron, map dari Workspace dipakai.
+- Runtuh/Unstable selalu dihitung dari Progress ID, bukan koordinat dunia.
+  Event yang sama menghasilkan perubahan yang sama di kedua map.
+- `MapService.Reset()` mengembalikan seluruh platform ke `Intact`
+  (posisi, ukuran, warna, collision) sebelum match baru.
+- Menambah map baru: buat Model baru di `Workspace.RankedRaceMaps` dengan
+  node 0–25, lalu tambahkan entri di `RankedRaceConfig.Map.Maps`.
+
+---
+
+## 7. Build ulang
+
+Alur build:
 
 **Dengan Rojo (disarankan):**
 
@@ -256,17 +304,28 @@ rojo serve
 python build.py
 ```
 
-Keduanya menghasilkan struktur instance yang sama.
+Keduanya menghasilkan struktur instance yang sama, termasuk map Ranked Race.
+`build.py` juga menulis ulang `src/maps/StraightTrack.rbxmx` dan
+`src/maps/SpiralingTower.rbxmx`.
+
+Alur edit map:
+
+1. Ubah geometri di Studio (`Workspace.RankedRaceMaps`) dan uji dengan Play.
+2. Agar perubahan permanen di source, salin Model yang sudah diedit
+   menjadi `src/maps/<Nama>.rbxmx` (klik kanan Model → Save to File), atau
+   sesuaikan generator map di `build.py`, lalu build ulang.
+3. Jangan mengubah `.rbxlx` langsung tanpa memperbarui source, karena build
+   berikutnya akan menimpa file tersebut.
 
 ---
 
-## 7. Batasan MVP
+## 8. Batasan MVP
 
 - Match dijalankan serial (satu match aktif per server).
 - Cross-server matchmaking belum ada.
 - Party matchmaking belum ada.
 - Ranked Race multiplayer 2–8 client perlu playtest manual; smoke test
-  single-player dan unit test kalkulasi sudah lulus.
+  single-player, validasi kedua map, dan unit test kalkulasi sudah lulus.
 - Ranked Race belum memakai paid purchase / Developer Product.
 - Book baru berupa data; belum ada model/koleksi 3D.
 - Analitik hanya ditulis ke Output Studio dan disimpan di memori.
@@ -275,11 +334,13 @@ Keduanya menghasilkan struktur instance yang sama.
 
 ---
 
-## 8. Troubleshooting
+## 9. Troubleshooting
 
 | Gejala | Penyebab | Solusi |
 |---|---|---|
-| Viewport kosong saat file dibuka | Peta dibuat saat runtime | Tekan **Play** |
+| Lobby/arena kosong saat file dibuka | Dibuat saat runtime | Tekan **Play**; map Ranked Race tetap terlihat di edit mode |
+| `Workspace.RankedRaceMaps` hilang | File lama / sync Rojo tanpa aset map | Jalankan `python build.py`, sync ulang `src/maps/*.rbxmx`, atau biarkan MapService membangun fallback runtime |
+| Match Ranked Race gagal mulai (`MAP_INVALID`) | Node 0–25 tidak lengkap/duplikat/tanpa collision | Cek `ProgressId` dan `CanCollide` pada Model map |
 | `You must publish this place...` | Place lokal / API Services mati | Normal; aktifkan API Services untuk DataStore |
 | Tidak ada UI saat Play | Error module di server | Cek Output |
 | Karakter jatuh ke void | Spawn belum terbangun | Cek Output `MapBuilder` |
@@ -288,7 +349,7 @@ Keduanya menghasilkan struktur instance yang sama.
 
 ---
 
-## 9. Checklist singkat
+## 10. Checklist singkat
 
 - [x] Lobby + platform mode fisik + papan status
 - [x] Deteksi platform server-side
@@ -307,5 +368,7 @@ Keduanya menghasilkan struktur instance yang sama.
 - [x] Reconnect / late join aman
 - [x] Ranked Race: track 0–25, soal independen, timer per posisi
 - [x] Ranked Race: Global Peak, Safety Gap, platform Unstable/Crumbled
+- [x] Ranked Race: Straight Track + Spiraling Tower, acak tiap match
+- [x] Ranked Race: map editable di Studio, validasi Progress ID 0–25
 - [x] Ranked Race: Self Buff, Targeted Debuff, Global Debuff shared counter
 - [x] Ranked Race: First to Finish, Last Player Standing, No Winner

@@ -89,7 +89,7 @@ ModeConfig.Modes = {
 		queue = {
 			Enabled = true,
 			MinPlayers = 2, -- placeholder for playtesting
-			MaxPlayers = 20,
+			MaxPlayers = 10,
 			QueueCountdownSeconds = 15,
 			FullQueueCountdownSeconds = 5,
 		},

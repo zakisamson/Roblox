@@ -1253,8 +1253,13 @@ end
 -- Match preparation / entry point
 -- ---------------------------------------------------------------------------
 
-local function prepareMatch(roster: { Player }): boolean
-	MapService.SelectVariant(math.random(1, #Config.Map.Variants))
+local function prepareMatch(roster: { Player }): (boolean, string?)
+	-- PRD: both maps share one logical system. Pick one at random per match so
+	-- a session can land on either Straight Track or Spiraling Tower.
+	local loaded, loadError = MapService.LoadRandomMap()
+	if not loaded then
+		return false, loadError or "MAP_NOT_READY"
+	end
 	MapService.Reset()
 	QuestionService.ResetAll()
 
@@ -1279,7 +1284,7 @@ local function prepareMatch(roster: { Player }): boolean
 	end
 
 	if #participants == 0 then
-		return false
+		return false, "EMPTY_ROSTER"
 	end
 
 	initialParticipantCount = #participants
@@ -1312,7 +1317,7 @@ local function prepareMatch(roster: { Player }): boolean
 	end
 
 	EffectService.Reset(userIds)
-	return true
+	return true, nil
 end
 
 function RankedRaceService.RunMatch(modeId: string, roster: { Player }): (boolean, string?)
@@ -1322,8 +1327,9 @@ function RankedRaceService.RunMatch(modeId: string, roster: { Player }): (boolea
 	if modeId ~= "RankedRace" then
 		return false, "UNSUPPORTED_MODE"
 	end
-	if not prepareMatch(roster) then
-		return false, "EMPTY_ROSTER"
+	local prepared, prepareError = prepareMatch(roster)
+	if not prepared then
+		return false, prepareError or "EMPTY_ROSTER"
 	end
 
 	active = true
@@ -1401,7 +1407,12 @@ end
 -- ---------------------------------------------------------------------------
 
 function RankedRaceService.Init()
-	MapService.EnsureBuilt()
+	-- Pick a random map for this server session too, so the first match does
+	-- not always begin on the same track.
+	local loaded = MapService.LoadRandomMap()
+	if not loaded then
+		MapService.EnsureBuilt()
+	end
 	MapService.Reset()
 
 	MapService.OnStateChanged(function(position: number, state: string)

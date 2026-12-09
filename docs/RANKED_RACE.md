@@ -8,8 +8,8 @@ alur Battle Ground / Casual Stage.
 
 - Track logis 0–25, satu unit progress = satu node fisik. Dua varian map
   (`Gladiator Run`, `Neon Circuit`) memakai aturan dan panjang track yang sama.
-- Jawaban benar `+1`, salah/timeout `-1` (posisi 0–15) atau `-2`
-  (posisi 16–24), selalu di-clamp 0–25.
+- Jawaban benar `+1`, salah/timeout `-1` (posisi 0–20) atau `-2`
+  (posisi 21–25), selalu di-clamp 0–25.
 - Timer soal dikunci saat soal diterbitkan: 7/6/5/4/3 detik sesuai posisi.
 - Setiap pemain punya siklus soal dan deadline server sendiri.
 - `GlobalProgressPeak` hanya naik. `DestructionThreshold = max(0, peak - 7)`.

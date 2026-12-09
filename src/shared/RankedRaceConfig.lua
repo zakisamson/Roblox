@@ -29,7 +29,9 @@ RankedRaceConfig.Movement = {
 	Correct = 1,
 	WrongEarly = -1,
 	WrongLate = -2,
-	LatePenaltyStart = 16,
+	-- Wrong answers only drop -2 on the final 5 logical positions (21–25).
+	-- Positions 0–20 use the normal -1 penalty.
+	LatePenaltyStart = 21,
 }
 
 RankedRaceConfig.Effects = {
@@ -81,17 +83,23 @@ RankedRaceConfig.Security = {
 }
 
 RankedRaceConfig.Map = {
-	NodeSize = Vector3.new(9, 1, 9),
+	-- Both maps are prebuilt, editable Models under Workspace.RankedRaceMaps.
+	-- MapService never derives gameplay from geometry: every Model must expose
+	-- exactly one landing node per logical Progress ID (0..25), identified by
+	-- its ProgressId IntValue (or its Start / Progress_NN / Finish name).
+	ContainerName = "RankedRaceMaps",
 
-	-- Two initial map variants. Both use exactly the same logical nodes,
-	-- movement rules and track length; only geometry placement and palette
-	-- differ. MapService builds one variant at a time and alternates per match.
-	Variants = {
+	-- If a place has not synced the editable map Models (for example a Rojo
+	-- session that only pushed scripts), MapService builds both layouts at
+	-- runtime so a match can still start. The editor-authored Models always
+	-- win when present.
+	AllowRuntimeFallback = true,
+
+	Maps = {
 		{
-			Name = "Gladiator Run",
-			OriginX = 130,
-			StartZ = -125,
-			Spacing = 10,
+			Name = "Straight Track",
+			ModelName = "StraightTrack",
+			Layout = "Linear",
 			IntactColor = Color3.fromRGB(118, 196, 132),
 			UnstableColor = Color3.fromRGB(232, 170, 72),
 			CrumbledColor = Color3.fromRGB(70, 62, 58),
@@ -99,10 +107,9 @@ RankedRaceConfig.Map = {
 			FinishColor = Color3.fromRGB(235, 204, 92),
 		},
 		{
-			Name = "Neon Circuit",
-			OriginX = 130,
-			StartZ = 160,
-			Spacing = 10,
+			Name = "Spiraling Tower",
+			ModelName = "SpiralingTower",
+			Layout = "Spiral",
 			IntactColor = Color3.fromRGB(104, 210, 226),
 			UnstableColor = Color3.fromRGB(244, 132, 202),
 			CrumbledColor = Color3.fromRGB(58, 45, 72),

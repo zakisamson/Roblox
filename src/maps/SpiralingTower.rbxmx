@@ -1,0 +1,656 @@
+<?xml version="1.0" encoding="utf-8"?>
+<roblox xmlns:xmime="http://www.w3.org/2005/05/xmlmime" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:noNamespaceSchemaLocation="http://www.roblox.com/roblox.xsd" version="4">
+	<External>null</External>
+	<External>nil</External>
+	<Item class="Model" referent="RBX234">
+		<Properties>
+			<string name="Name">SpiralingTower</string>
+		</Properties>
+		<Item class="Folder" referent="RBX235">
+			<Properties>
+				<string name="Name">Nodes</string>
+			</Properties>
+			<Item class="Part" referent="RBX236">
+				<Properties>
+					<string name="Name">Start</string>
+					<Vector3 name="Size"><X>18</X><Y>1</Y><Z>18</Z></Vector3>
+					<CoordinateFrame name="CFrame"><X>-84</X><Y>2</Y><Z>120</Z><R00>1</R00><R01>0</R01><R02>0</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0</R20><R21>0</R21><R22>1</R22></CoordinateFrame>
+					<Color3uint8 name="Color3uint8">4288734326</Color3uint8>
+					<token name="Material">272</token>
+					<token name="shape">1</token>
+					<bool name="Anchored">true</bool>
+					<bool name="CanCollide">true</bool>
+					<float name="Transparency">0</float>
+					<token name="TopSurface">0</token>
+					<token name="BottomSurface">0</token>
+				</Properties>
+				<Item class="IntValue" referent="RBX237">
+					<Properties>
+						<string name="Name">ProgressId</string>
+						<int name="Value">0</int>
+					</Properties>
+				</Item>
+			</Item>
+			<Item class="Part" referent="RBX238">
+				<Properties>
+					<string name="Name">Progress_01</string>
+					<Vector3 name="Size"><X>14</X><Y>1</Y><Z>14</Z></Vector3>
+					<CoordinateFrame name="CFrame"><X>-88.823085</X><Y>6</Y><Z>138</Z><R00>0.866025</R00><R01>0</R01><R02>0.5</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>-0.5</R20><R21>0</R21><R22>0.866025</R22></CoordinateFrame>
+					<Color3uint8 name="Color3uint8">4293055080</Color3uint8>
+					<token name="Material">272</token>
+					<token name="shape">1</token>
+					<bool name="Anchored">true</bool>
+					<bool name="CanCollide">true</bool>
+					<float name="Transparency">0</float>
+					<token name="TopSurface">0</token>
+					<token name="BottomSurface">0</token>
+				</Properties>
+				<Item class="IntValue" referent="RBX239">
+					<Properties>
+						<string name="Name">ProgressId</string>
+						<int name="Value">1</int>
+					</Properties>
+				</Item>
+			</Item>
+			<Item class="Part" referent="RBX240">
+				<Properties>
+					<string name="Name">Progress_02</string>
+					<Vector3 name="Size"><X>14</X><Y>1</Y><Z>14</Z></Vector3>
+					<CoordinateFrame name="CFrame"><X>-102</X><Y>10</Y><Z>151.176915</Z><R00>0.5</R00><R01>0</R01><R02>0.866025</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>-0.866025</R20><R21>0</R21><R22>0.5</R22></CoordinateFrame>
+					<Color3uint8 name="Color3uint8">4293055080</Color3uint8>
+					<token name="Material">272</token>
+					<token name="shape">1</token>
+					<bool name="Anchored">true</bool>
+					<bool name="CanCollide">true</bool>
+					<float name="Transparency">0</float>
+					<token name="TopSurface">0</token>
+					<token name="BottomSurface">0</token>
+				</Properties>
+				<Item class="IntValue" referent="RBX241">
+					<Properties>
+						<string name="Name">ProgressId</string>
+						<int name="Value">2</int>
+					</Properties>
+				</Item>
+			</Item>
+			<Item class="Part" referent="RBX242">
+				<Properties>
+					<string name="Name">Progress_03</string>
+					<Vector3 name="Size"><X>14</X><Y>1</Y><Z>14</Z></Vector3>
+					<CoordinateFrame name="CFrame"><X>-120</X><Y>14</Y><Z>156</Z><R00>0</R00><R01>0</R01><R02>1</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>-1</R20><R21>0</R21><R22>0</R22></CoordinateFrame>
+					<Color3uint8 name="Color3uint8">4293055080</Color3uint8>
+					<token name="Material">272</token>
+					<token name="shape">1</token>
+					<bool name="Anchored">true</bool>
+					<bool name="CanCollide">true</bool>
+					<float name="Transparency">0</float>
+					<token name="TopSurface">0</token>
+					<token name="BottomSurface">0</token>
+				</Properties>
+				<Item class="IntValue" referent="RBX243">
+					<Properties>
+						<string name="Name">ProgressId</string>
+						<int name="Value">3</int>
+					</Properties>
+				</Item>
+			</Item>
+			<Item class="Part" referent="RBX244">
+				<Properties>
+					<string name="Name">Progress_04</string>
+					<Vector3 name="Size"><X>14</X><Y>1</Y><Z>14</Z></Vector3>
+					<CoordinateFrame name="CFrame"><X>-138</X><Y>18</Y><Z>151.176915</Z><R00>-0.5</R00><R01>0</R01><R02>0.866025</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>-0.866025</R20><R21>0</R21><R22>-0.5</R22></CoordinateFrame>
+					<Color3uint8 name="Color3uint8">4293055080</Color3uint8>
+					<token name="Material">272</token>
+					<token name="shape">1</token>
+					<bool name="Anchored">true</bool>
+					<bool name="CanCollide">true</bool>
+					<float name="Transparency">0</float>
+					<token name="TopSurface">0</token>
+					<token name="BottomSurface">0</token>
+				</Properties>
+				<Item class="IntValue" referent="RBX245">
+					<Properties>
+						<string name="Name">ProgressId</string>
+						<int name="Value">4</int>
+					</Properties>
+				</Item>
+			</Item>
+			<Item class="Part" referent="RBX246">
+				<Properties>
+					<string name="Name">Progress_05</string>
+					<Vector3 name="Size"><X>14</X><Y>1</Y><Z>14</Z></Vector3>
+					<CoordinateFrame name="CFrame"><X>-151.176915</X><Y>22</Y><Z>138</Z><R00>-0.866025</R00><R01>0</R01><R02>0.5</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>-0.5</R20><R21>0</R21><R22>-0.866025</R22></CoordinateFrame>
+					<Color3uint8 name="Color3uint8">4293055080</Color3uint8>
+					<token name="Material">272</token>
+					<token name="shape">1</token>
+					<bool name="Anchored">true</bool>
+					<bool name="CanCollide">true</bool>
+					<float name="Transparency">0</float>
+					<token name="TopSurface">0</token>
+					<token name="BottomSurface">0</token>
+				</Properties>
+				<Item class="IntValue" referent="RBX247">
+					<Properties>
+						<string name="Name">ProgressId</string>
+						<int name="Value">5</int>
+					</Properties>
+				</Item>
+			</Item>
+			<Item class="Part" referent="RBX248">
+				<Properties>
+					<string name="Name">Progress_06</string>
+					<Vector3 name="Size"><X>14</X><Y>1</Y><Z>14</Z></Vector3>
+					<CoordinateFrame name="CFrame"><X>-156</X><Y>26</Y><Z>120</Z><R00>-1</R00><R01>0</R01><R02>0</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0</R20><R21>0</R21><R22>-1</R22></CoordinateFrame>
+					<Color3uint8 name="Color3uint8">4293055080</Color3uint8>
+					<token name="Material">272</token>
+					<token name="shape">1</token>
+					<bool name="Anchored">true</bool>
+					<bool name="CanCollide">true</bool>
+					<float name="Transparency">0</float>
+					<token name="TopSurface">0</token>
+					<token name="BottomSurface">0</token>
+				</Properties>
+				<Item class="IntValue" referent="RBX249">
+					<Properties>
+						<string name="Name">ProgressId</string>
+						<int name="Value">6</int>
+					</Properties>
+				</Item>
+			</Item>
+			<Item class="Part" referent="RBX250">
+				<Properties>
+					<string name="Name">Progress_07</string>
+					<Vector3 name="Size"><X>14</X><Y>1</Y><Z>14</Z></Vector3>
+					<CoordinateFrame name="CFrame"><X>-151.176915</X><Y>30</Y><Z>102</Z><R00>-0.866025</R00><R01>0</R01><R02>-0.5</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0.5</R20><R21>0</R21><R22>-0.866025</R22></CoordinateFrame>
+					<Color3uint8 name="Color3uint8">4293055080</Color3uint8>
+					<token name="Material">272</token>
+					<token name="shape">1</token>
+					<bool name="Anchored">true</bool>
+					<bool name="CanCollide">true</bool>
+					<float name="Transparency">0</float>
+					<token name="TopSurface">0</token>
+					<token name="BottomSurface">0</token>
+				</Properties>
+				<Item class="IntValue" referent="RBX251">
+					<Properties>
+						<string name="Name">ProgressId</string>
+						<int name="Value">7</int>
+					</Properties>
+				</Item>
+			</Item>
+			<Item class="Part" referent="RBX252">
+				<Properties>
+					<string name="Name">Progress_08</string>
+					<Vector3 name="Size"><X>14</X><Y>1</Y><Z>14</Z></Vector3>
+					<CoordinateFrame name="CFrame"><X>-138</X><Y>34</Y><Z>88.823085</Z><R00>-0.5</R00><R01>0</R01><R02>-0.866025</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0.866025</R20><R21>0</R21><R22>-0.5</R22></CoordinateFrame>
+					<Color3uint8 name="Color3uint8">4293055080</Color3uint8>
+					<token name="Material">272</token>
+					<token name="shape">1</token>
+					<bool name="Anchored">true</bool>
+					<bool name="CanCollide">true</bool>
+					<float name="Transparency">0</float>
+					<token name="TopSurface">0</token>
+					<token name="BottomSurface">0</token>
+				</Properties>
+				<Item class="IntValue" referent="RBX253">
+					<Properties>
+						<string name="Name">ProgressId</string>
+						<int name="Value">8</int>
+					</Properties>
+				</Item>
+			</Item>
+			<Item class="Part" referent="RBX254">
+				<Properties>
+					<string name="Name">Progress_09</string>
+					<Vector3 name="Size"><X>14</X><Y>1</Y><Z>14</Z></Vector3>
+					<CoordinateFrame name="CFrame"><X>-120</X><Y>38</Y><Z>84</Z><R00>0</R00><R01>0</R01><R02>-1</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>1</R20><R21>0</R21><R22>0</R22></CoordinateFrame>
+					<Color3uint8 name="Color3uint8">4293055080</Color3uint8>
+					<token name="Material">272</token>
+					<token name="shape">1</token>
+					<bool name="Anchored">true</bool>
+					<bool name="CanCollide">true</bool>
+					<float name="Transparency">0</float>
+					<token name="TopSurface">0</token>
+					<token name="BottomSurface">0</token>
+				</Properties>
+				<Item class="IntValue" referent="RBX255">
+					<Properties>
+						<string name="Name">ProgressId</string>
+						<int name="Value">9</int>
+					</Properties>
+				</Item>
+			</Item>
+			<Item class="Part" referent="RBX256">
+				<Properties>
+					<string name="Name">Progress_10</string>
+					<Vector3 name="Size"><X>14</X><Y>1</Y><Z>14</Z></Vector3>
+					<CoordinateFrame name="CFrame"><X>-102</X><Y>42</Y><Z>88.823085</Z><R00>0.5</R00><R01>0</R01><R02>-0.866025</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0.866025</R20><R21>0</R21><R22>0.5</R22></CoordinateFrame>
+					<Color3uint8 name="Color3uint8">4293055080</Color3uint8>
+					<token name="Material">272</token>
+					<token name="shape">1</token>
+					<bool name="Anchored">true</bool>
+					<bool name="CanCollide">true</bool>
+					<float name="Transparency">0</float>
+					<token name="TopSurface">0</token>
+					<token name="BottomSurface">0</token>
+				</Properties>
+				<Item class="IntValue" referent="RBX257">
+					<Properties>
+						<string name="Name">ProgressId</string>
+						<int name="Value">10</int>
+					</Properties>
+				</Item>
+			</Item>
+			<Item class="Part" referent="RBX258">
+				<Properties>
+					<string name="Name">Progress_11</string>
+					<Vector3 name="Size"><X>14</X><Y>1</Y><Z>14</Z></Vector3>
+					<CoordinateFrame name="CFrame"><X>-88.823085</X><Y>46</Y><Z>102</Z><R00>0.866025</R00><R01>0</R01><R02>-0.5</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0.5</R20><R21>0</R21><R22>0.866025</R22></CoordinateFrame>
+					<Color3uint8 name="Color3uint8">4293055080</Color3uint8>
+					<token name="Material">272</token>
+					<token name="shape">1</token>
+					<bool name="Anchored">true</bool>
+					<bool name="CanCollide">true</bool>
+					<float name="Transparency">0</float>
+					<token name="TopSurface">0</token>
+					<token name="BottomSurface">0</token>
+				</Properties>
+				<Item class="IntValue" referent="RBX259">
+					<Properties>
+						<string name="Name">ProgressId</string>
+						<int name="Value">11</int>
+					</Properties>
+				</Item>
+			</Item>
+			<Item class="Part" referent="RBX260">
+				<Properties>
+					<string name="Name">Progress_12</string>
+					<Vector3 name="Size"><X>14</X><Y>1</Y><Z>14</Z></Vector3>
+					<CoordinateFrame name="CFrame"><X>-84</X><Y>50</Y><Z>120</Z><R00>1</R00><R01>0</R01><R02>0</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0</R20><R21>0</R21><R22>1</R22></CoordinateFrame>
+					<Color3uint8 name="Color3uint8">4293055080</Color3uint8>
+					<token name="Material">272</token>
+					<token name="shape">1</token>
+					<bool name="Anchored">true</bool>
+					<bool name="CanCollide">true</bool>
+					<float name="Transparency">0</float>
+					<token name="TopSurface">0</token>
+					<token name="BottomSurface">0</token>
+				</Properties>
+				<Item class="IntValue" referent="RBX261">
+					<Properties>
+						<string name="Name">ProgressId</string>
+						<int name="Value">12</int>
+					</Properties>
+				</Item>
+			</Item>
+			<Item class="Part" referent="RBX262">
+				<Properties>
+					<string name="Name">Progress_13</string>
+					<Vector3 name="Size"><X>14</X><Y>1</Y><Z>14</Z></Vector3>
+					<CoordinateFrame name="CFrame"><X>-88.823085</X><Y>54</Y><Z>138</Z><R00>0.866025</R00><R01>0</R01><R02>0.5</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>-0.5</R20><R21>0</R21><R22>0.866025</R22></CoordinateFrame>
+					<Color3uint8 name="Color3uint8">4293055080</Color3uint8>
+					<token name="Material">272</token>
+					<token name="shape">1</token>
+					<bool name="Anchored">true</bool>
+					<bool name="CanCollide">true</bool>
+					<float name="Transparency">0</float>
+					<token name="TopSurface">0</token>
+					<token name="BottomSurface">0</token>
+				</Properties>
+				<Item class="IntValue" referent="RBX263">
+					<Properties>
+						<string name="Name">ProgressId</string>
+						<int name="Value">13</int>
+					</Properties>
+				</Item>
+			</Item>
+			<Item class="Part" referent="RBX264">
+				<Properties>
+					<string name="Name">Progress_14</string>
+					<Vector3 name="Size"><X>14</X><Y>1</Y><Z>14</Z></Vector3>
+					<CoordinateFrame name="CFrame"><X>-102</X><Y>58</Y><Z>151.176915</Z><R00>0.5</R00><R01>0</R01><R02>0.866025</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>-0.866025</R20><R21>0</R21><R22>0.5</R22></CoordinateFrame>
+					<Color3uint8 name="Color3uint8">4293055080</Color3uint8>
+					<token name="Material">272</token>
+					<token name="shape">1</token>
+					<bool name="Anchored">true</bool>
+					<bool name="CanCollide">true</bool>
+					<float name="Transparency">0</float>
+					<token name="TopSurface">0</token>
+					<token name="BottomSurface">0</token>
+				</Properties>
+				<Item class="IntValue" referent="RBX265">
+					<Properties>
+						<string name="Name">ProgressId</string>
+						<int name="Value">14</int>
+					</Properties>
+				</Item>
+			</Item>
+			<Item class="Part" referent="RBX266">
+				<Properties>
+					<string name="Name">Progress_15</string>
+					<Vector3 name="Size"><X>14</X><Y>1</Y><Z>14</Z></Vector3>
+					<CoordinateFrame name="CFrame"><X>-120</X><Y>62</Y><Z>156</Z><R00>0</R00><R01>0</R01><R02>1</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>-1</R20><R21>0</R21><R22>0</R22></CoordinateFrame>
+					<Color3uint8 name="Color3uint8">4293055080</Color3uint8>
+					<token name="Material">272</token>
+					<token name="shape">1</token>
+					<bool name="Anchored">true</bool>
+					<bool name="CanCollide">true</bool>
+					<float name="Transparency">0</float>
+					<token name="TopSurface">0</token>
+					<token name="BottomSurface">0</token>
+				</Properties>
+				<Item class="IntValue" referent="RBX267">
+					<Properties>
+						<string name="Name">ProgressId</string>
+						<int name="Value">15</int>
+					</Properties>
+				</Item>
+			</Item>
+			<Item class="Part" referent="RBX268">
+				<Properties>
+					<string name="Name">Progress_16</string>
+					<Vector3 name="Size"><X>14</X><Y>1</Y><Z>14</Z></Vector3>
+					<CoordinateFrame name="CFrame"><X>-138</X><Y>66</Y><Z>151.176915</Z><R00>-0.5</R00><R01>0</R01><R02>0.866025</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>-0.866025</R20><R21>0</R21><R22>-0.5</R22></CoordinateFrame>
+					<Color3uint8 name="Color3uint8">4293055080</Color3uint8>
+					<token name="Material">272</token>
+					<token name="shape">1</token>
+					<bool name="Anchored">true</bool>
+					<bool name="CanCollide">true</bool>
+					<float name="Transparency">0</float>
+					<token name="TopSurface">0</token>
+					<token name="BottomSurface">0</token>
+				</Properties>
+				<Item class="IntValue" referent="RBX269">
+					<Properties>
+						<string name="Name">ProgressId</string>
+						<int name="Value">16</int>
+					</Properties>
+				</Item>
+			</Item>
+			<Item class="Part" referent="RBX270">
+				<Properties>
+					<string name="Name">Progress_17</string>
+					<Vector3 name="Size"><X>14</X><Y>1</Y><Z>14</Z></Vector3>
+					<CoordinateFrame name="CFrame"><X>-151.176915</X><Y>70</Y><Z>138</Z><R00>-0.866025</R00><R01>0</R01><R02>0.5</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>-0.5</R20><R21>0</R21><R22>-0.866025</R22></CoordinateFrame>
+					<Color3uint8 name="Color3uint8">4293055080</Color3uint8>
+					<token name="Material">272</token>
+					<token name="shape">1</token>
+					<bool name="Anchored">true</bool>
+					<bool name="CanCollide">true</bool>
+					<float name="Transparency">0</float>
+					<token name="TopSurface">0</token>
+					<token name="BottomSurface">0</token>
+				</Properties>
+				<Item class="IntValue" referent="RBX271">
+					<Properties>
+						<string name="Name">ProgressId</string>
+						<int name="Value">17</int>
+					</Properties>
+				</Item>
+			</Item>
+			<Item class="Part" referent="RBX272">
+				<Properties>
+					<string name="Name">Progress_18</string>
+					<Vector3 name="Size"><X>14</X><Y>1</Y><Z>14</Z></Vector3>
+					<CoordinateFrame name="CFrame"><X>-156</X><Y>74</Y><Z>120</Z><R00>-1</R00><R01>0</R01><R02>0</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0</R20><R21>0</R21><R22>-1</R22></CoordinateFrame>
+					<Color3uint8 name="Color3uint8">4293055080</Color3uint8>
+					<token name="Material">272</token>
+					<token name="shape">1</token>
+					<bool name="Anchored">true</bool>
+					<bool name="CanCollide">true</bool>
+					<float name="Transparency">0</float>
+					<token name="TopSurface">0</token>
+					<token name="BottomSurface">0</token>
+				</Properties>
+				<Item class="IntValue" referent="RBX273">
+					<Properties>
+						<string name="Name">ProgressId</string>
+						<int name="Value">18</int>
+					</Properties>
+				</Item>
+			</Item>
+			<Item class="Part" referent="RBX274">
+				<Properties>
+					<string name="Name">Progress_19</string>
+					<Vector3 name="Size"><X>14</X><Y>1</Y><Z>14</Z></Vector3>
+					<CoordinateFrame name="CFrame"><X>-151.176915</X><Y>78</Y><Z>102</Z><R00>-0.866025</R00><R01>0</R01><R02>-0.5</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0.5</R20><R21>0</R21><R22>-0.866025</R22></CoordinateFrame>
+					<Color3uint8 name="Color3uint8">4293055080</Color3uint8>
+					<token name="Material">272</token>
+					<token name="shape">1</token>
+					<bool name="Anchored">true</bool>
+					<bool name="CanCollide">true</bool>
+					<float name="Transparency">0</float>
+					<token name="TopSurface">0</token>
+					<token name="BottomSurface">0</token>
+				</Properties>
+				<Item class="IntValue" referent="RBX275">
+					<Properties>
+						<string name="Name">ProgressId</string>
+						<int name="Value">19</int>
+					</Properties>
+				</Item>
+			</Item>
+			<Item class="Part" referent="RBX276">
+				<Properties>
+					<string name="Name">Progress_20</string>
+					<Vector3 name="Size"><X>14</X><Y>1</Y><Z>14</Z></Vector3>
+					<CoordinateFrame name="CFrame"><X>-138</X><Y>82</Y><Z>88.823085</Z><R00>-0.5</R00><R01>0</R01><R02>-0.866025</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0.866025</R20><R21>0</R21><R22>-0.5</R22></CoordinateFrame>
+					<Color3uint8 name="Color3uint8">4293055080</Color3uint8>
+					<token name="Material">272</token>
+					<token name="shape">1</token>
+					<bool name="Anchored">true</bool>
+					<bool name="CanCollide">true</bool>
+					<float name="Transparency">0</float>
+					<token name="TopSurface">0</token>
+					<token name="BottomSurface">0</token>
+				</Properties>
+				<Item class="IntValue" referent="RBX277">
+					<Properties>
+						<string name="Name">ProgressId</string>
+						<int name="Value">20</int>
+					</Properties>
+				</Item>
+			</Item>
+			<Item class="Part" referent="RBX278">
+				<Properties>
+					<string name="Name">Progress_21</string>
+					<Vector3 name="Size"><X>14</X><Y>1</Y><Z>14</Z></Vector3>
+					<CoordinateFrame name="CFrame"><X>-120</X><Y>86</Y><Z>84</Z><R00>0</R00><R01>0</R01><R02>-1</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>1</R20><R21>0</R21><R22>0</R22></CoordinateFrame>
+					<Color3uint8 name="Color3uint8">4293055080</Color3uint8>
+					<token name="Material">272</token>
+					<token name="shape">1</token>
+					<bool name="Anchored">true</bool>
+					<bool name="CanCollide">true</bool>
+					<float name="Transparency">0</float>
+					<token name="TopSurface">0</token>
+					<token name="BottomSurface">0</token>
+				</Properties>
+				<Item class="IntValue" referent="RBX279">
+					<Properties>
+						<string name="Name">ProgressId</string>
+						<int name="Value">21</int>
+					</Properties>
+				</Item>
+			</Item>
+			<Item class="Part" referent="RBX280">
+				<Properties>
+					<string name="Name">Progress_22</string>
+					<Vector3 name="Size"><X>14</X><Y>1</Y><Z>14</Z></Vector3>
+					<CoordinateFrame name="CFrame"><X>-102</X><Y>90</Y><Z>88.823085</Z><R00>0.5</R00><R01>0</R01><R02>-0.866025</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0.866025</R20><R21>0</R21><R22>0.5</R22></CoordinateFrame>
+					<Color3uint8 name="Color3uint8">4293055080</Color3uint8>
+					<token name="Material">272</token>
+					<token name="shape">1</token>
+					<bool name="Anchored">true</bool>
+					<bool name="CanCollide">true</bool>
+					<float name="Transparency">0</float>
+					<token name="TopSurface">0</token>
+					<token name="BottomSurface">0</token>
+				</Properties>
+				<Item class="IntValue" referent="RBX281">
+					<Properties>
+						<string name="Name">ProgressId</string>
+						<int name="Value">22</int>
+					</Properties>
+				</Item>
+			</Item>
+			<Item class="Part" referent="RBX282">
+				<Properties>
+					<string name="Name">Progress_23</string>
+					<Vector3 name="Size"><X>14</X><Y>1</Y><Z>14</Z></Vector3>
+					<CoordinateFrame name="CFrame"><X>-88.823085</X><Y>94</Y><Z>102</Z><R00>0.866025</R00><R01>0</R01><R02>-0.5</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0.5</R20><R21>0</R21><R22>0.866025</R22></CoordinateFrame>
+					<Color3uint8 name="Color3uint8">4293055080</Color3uint8>
+					<token name="Material">272</token>
+					<token name="shape">1</token>
+					<bool name="Anchored">true</bool>
+					<bool name="CanCollide">true</bool>
+					<float name="Transparency">0</float>
+					<token name="TopSurface">0</token>
+					<token name="BottomSurface">0</token>
+				</Properties>
+				<Item class="IntValue" referent="RBX283">
+					<Properties>
+						<string name="Name">ProgressId</string>
+						<int name="Value">23</int>
+					</Properties>
+				</Item>
+			</Item>
+			<Item class="Part" referent="RBX284">
+				<Properties>
+					<string name="Name">Progress_24</string>
+					<Vector3 name="Size"><X>14</X><Y>1</Y><Z>14</Z></Vector3>
+					<CoordinateFrame name="CFrame"><X>-84</X><Y>98</Y><Z>120</Z><R00>1</R00><R01>0</R01><R02>0</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0</R20><R21>0</R21><R22>1</R22></CoordinateFrame>
+					<Color3uint8 name="Color3uint8">4293055080</Color3uint8>
+					<token name="Material">272</token>
+					<token name="shape">1</token>
+					<bool name="Anchored">true</bool>
+					<bool name="CanCollide">true</bool>
+					<float name="Transparency">0</float>
+					<token name="TopSurface">0</token>
+					<token name="BottomSurface">0</token>
+				</Properties>
+				<Item class="IntValue" referent="RBX285">
+					<Properties>
+						<string name="Name">ProgressId</string>
+						<int name="Value">24</int>
+					</Properties>
+				</Item>
+			</Item>
+			<Item class="Part" referent="RBX286">
+				<Properties>
+					<string name="Name">Finish</string>
+					<Vector3 name="Size"><X>22</X><Y>2</Y><Z>22</Z></Vector3>
+					<CoordinateFrame name="CFrame"><X>-88.823085</X><Y>102</Y><Z>138</Z><R00>0.866025</R00><R01>0</R01><R02>0.5</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>-0.5</R20><R21>0</R21><R22>0.866025</R22></CoordinateFrame>
+					<Color3uint8 name="Color3uint8">4294940870</Color3uint8>
+					<token name="Material">272</token>
+					<token name="shape">1</token>
+					<bool name="Anchored">true</bool>
+					<bool name="CanCollide">true</bool>
+					<float name="Transparency">0</float>
+					<token name="TopSurface">0</token>
+					<token name="BottomSurface">0</token>
+				</Properties>
+				<Item class="IntValue" referent="RBX287">
+					<Properties>
+						<string name="Name">ProgressId</string>
+						<int name="Value">25</int>
+					</Properties>
+				</Item>
+			</Item>
+		</Item>
+		<Item class="Folder" referent="RBX288">
+			<Properties>
+				<string name="Name">Decor</string>
+			</Properties>
+			<Item class="Part" referent="RBX289">
+				<Properties>
+					<string name="Name">CentralCore</string>
+					<Vector3 name="Size"><X>110</X><Y>12</Y><Z>12</Z></Vector3>
+					<CoordinateFrame name="CFrame"><X>-120</X><Y>55</Y><Z>120</Z><R00>0</R00><R01>-1</R01><R02>0</R02><R10>1</R10><R11>0</R11><R12>0</R12><R20>0</R20><R21>0</R21><R22>1</R22></CoordinateFrame>
+					<Color3uint8 name="Color3uint8">4283580990</Color3uint8>
+					<token name="Material">816</token>
+					<token name="shape">2</token>
+					<bool name="Anchored">true</bool>
+					<bool name="CanCollide">false</bool>
+					<float name="Transparency">0</float>
+					<token name="TopSurface">0</token>
+					<token name="BottomSurface">0</token>
+				</Properties>
+			</Item>
+			<Item class="Part" referent="RBX290">
+				<Properties>
+					<string name="Name">FinishPost</string>
+					<Vector3 name="Size"><X>0.8</X><Y>12</Y><Z>0.8</Z></Vector3>
+					<CoordinateFrame name="CFrame"><X>-79.296806</X><Y>109</Y><Z>143.5</Z><R00>1</R00><R01>0</R01><R02>0</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0</R20><R21>0</R21><R22>1</R22></CoordinateFrame>
+					<Color3uint8 name="Color3uint8">4294940870</Color3uint8>
+					<token name="Material">288</token>
+					<token name="shape">1</token>
+					<bool name="Anchored">true</bool>
+					<bool name="CanCollide">false</bool>
+					<float name="Transparency">0</float>
+					<token name="TopSurface">0</token>
+					<token name="BottomSurface">0</token>
+				</Properties>
+			</Item>
+			<Item class="Part" referent="RBX291">
+				<Properties>
+					<string name="Name">FinishPost</string>
+					<Vector3 name="Size"><X>0.8</X><Y>12</Y><Z>0.8</Z></Vector3>
+					<CoordinateFrame name="CFrame"><X>-94.323085</X><Y>109</Y><Z>147.526279</Z><R00>1</R00><R01>0</R01><R02>0</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0</R20><R21>0</R21><R22>1</R22></CoordinateFrame>
+					<Color3uint8 name="Color3uint8">4294940870</Color3uint8>
+					<token name="Material">288</token>
+					<token name="shape">1</token>
+					<bool name="Anchored">true</bool>
+					<bool name="CanCollide">false</bool>
+					<float name="Transparency">0</float>
+					<token name="TopSurface">0</token>
+					<token name="BottomSurface">0</token>
+				</Properties>
+			</Item>
+			<Item class="Part" referent="RBX292">
+				<Properties>
+					<string name="Name">FinishPost</string>
+					<Vector3 name="Size"><X>0.8</X><Y>12</Y><Z>0.8</Z></Vector3>
+					<CoordinateFrame name="CFrame"><X>-98.349365</X><Y>109</Y><Z>132.5</Z><R00>1</R00><R01>0</R01><R02>0</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0</R20><R21>0</R21><R22>1</R22></CoordinateFrame>
+					<Color3uint8 name="Color3uint8">4294940870</Color3uint8>
+					<token name="Material">288</token>
+					<token name="shape">1</token>
+					<bool name="Anchored">true</bool>
+					<bool name="CanCollide">false</bool>
+					<float name="Transparency">0</float>
+					<token name="TopSurface">0</token>
+					<token name="BottomSurface">0</token>
+				</Properties>
+			</Item>
+			<Item class="Part" referent="RBX293">
+				<Properties>
+					<string name="Name">FinishPost</string>
+					<Vector3 name="Size"><X>0.8</X><Y>12</Y><Z>0.8</Z></Vector3>
+					<CoordinateFrame name="CFrame"><X>-83.323085</X><Y>109</Y><Z>128.473721</Z><R00>1</R00><R01>0</R01><R02>0</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0</R20><R21>0</R21><R22>1</R22></CoordinateFrame>
+					<Color3uint8 name="Color3uint8">4294940870</Color3uint8>
+					<token name="Material">288</token>
+					<token name="shape">1</token>
+					<bool name="Anchored">true</bool>
+					<bool name="CanCollide">false</bool>
+					<float name="Transparency">0</float>
+					<token name="TopSurface">0</token>
+					<token name="BottomSurface">0</token>
+				</Properties>
+			</Item>
+			<Item class="Part" referent="RBX294">
+				<Properties>
+					<string name="Name">FinishCrown</string>
+					<Vector3 name="Size"><X>21</X><Y>1</Y><Z>21</Z></Vector3>
+					<CoordinateFrame name="CFrame"><X>-88.823085</X><Y>115</Y><Z>138</Z><R00>1</R00><R01>0</R01><R02>0</R02><R10>0</R10><R11>1</R11><R12>0</R12><R20>0</R20><R21>0</R21><R22>1</R22></CoordinateFrame>
+					<Color3uint8 name="Color3uint8">4294940870</Color3uint8>
+					<token name="Material">288</token>
+					<token name="shape">1</token>
+					<bool name="Anchored">true</bool>
+					<bool name="CanCollide">false</bool>
+					<float name="Transparency">0</float>
+					<token name="TopSurface">0</token>
+					<token name="BottomSurface">0</token>
+				</Properties>
+			</Item>
+		</Item>
+	</Item>
+</roblox>

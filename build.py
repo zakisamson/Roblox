@@ -11,10 +11,12 @@ Instance mapping:
     src/shared/**        -> ReplicatedStorage.Shared
     src/server/**        -> ServerScriptService.Server.** (matches default.project.json)
     src/client/**        -> StarterPlayer.StarterPlayerScripts.**
+    src/maps/*.rbxmx     -> Workspace.RankedRaceMaps.** (also embedded in .rbxlx)
 """
 
 from __future__ import annotations
 
+import math
 import os
 import sys
 import xml.etree.ElementTree as ET
@@ -22,7 +24,300 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
 SRC = ROOT / "src"
+MAPS_DIR = SRC / "maps"
 OUTPUT = ROOT / "TrueOrFalse.rbxlx"
+
+# ---------------------------------------------------------------------------
+# Ranked Race maps
+#
+# The two race maps are real Instances (Parts inside Models) so they are
+# editable in Studio's Explorer/viewport. build.py writes them both into the
+# .rbxlx Workspace and as .rbxmx assets used by the Rojo project.
+# ---------------------------------------------------------------------------
+
+MATERIAL_TOKEN = {
+    "Plastic": 256,
+    "SmoothPlastic": 272,
+    "Neon": 288,
+    "Metal": 1088,
+    "Concrete": 816,
+    "Slate": 800,
+    "Granite": 832,
+    "Glass": 1568,
+}
+
+SHAPE_TOKEN = {"Ball": 0, "Block": 1, "Cylinder": 2, "Wedge": 3}
+
+
+def color_uint(color: tuple[int, int, int]) -> int:
+    r, g, b = color
+    return 0xFF000000 | (b << 16) | (g << 8) | r
+
+
+def yaw_matrix(radians: float) -> tuple[float, ...]:
+    c, s = math.cos(radians), math.sin(radians)
+    return (c, 0.0, s, 0.0, 1.0, 0.0, -s, 0.0, c)
+
+
+def rotate_z_90() -> tuple[float, ...]:
+    return (0.0, -1.0, 0.0, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0)
+
+
+IDENTITY = (1.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0)
+
+
+def num(value: float) -> str:
+    text = f"{value:.6f}".rstrip("0").rstrip(".")
+    return text if text and text != "-0" else "0"
+
+
+def part_properties(
+    size: tuple[float, float, float],
+    position: tuple[float, float, float],
+    color: tuple[int, int, int],
+    rotation: tuple[float, ...] = IDENTITY,
+    material: str = "SmoothPlastic",
+    can_collide: bool = True,
+    transparency: float = 0.0,
+    shape: str = "Block",
+) -> list[str]:
+    r = rotation
+    return [
+        f'<Vector3 name="Size"><X>{num(size[0])}</X><Y>{num(size[1])}</Y><Z>{num(size[2])}</Z></Vector3>',
+        "<CoordinateFrame name=\"CFrame\">"
+        f"<X>{num(position[0])}</X><Y>{num(position[1])}</Y><Z>{num(position[2])}</Z>"
+        f"<R00>{num(r[0])}</R00><R01>{num(r[1])}</R01><R02>{num(r[2])}</R02>"
+        f"<R10>{num(r[3])}</R10><R11>{num(r[4])}</R11><R12>{num(r[5])}</R12>"
+        f"<R20>{num(r[6])}</R20><R21>{num(r[7])}</R21><R22>{num(r[8])}</R22>"
+        "</CoordinateFrame>",
+        f'<Color3uint8 name="Color3uint8">{color_uint(color)}</Color3uint8>',
+        f'<token name="Material">{MATERIAL_TOKEN.get(material, 272)}</token>',
+        f'<token name="shape">{SHAPE_TOKEN.get(shape, 1)}</token>',
+        f'<bool name="Anchored">true</bool>',
+        f'<bool name="CanCollide">{"true" if can_collide else "false"}</bool>',
+        f'<float name="Transparency">{num(transparency)}</float>',
+        '<token name="TopSurface">0</token>',
+        '<token name="BottomSurface">0</token>',
+    ]
+
+
+def map_part(
+    name: str,
+    size: tuple[float, float, float],
+    position: tuple[float, float, float],
+    color: tuple[int, int, int],
+    **kwargs,
+) -> "Node":
+    return Node("Part", name, properties=part_properties(size, position, color, **kwargs))
+
+
+def progress_node(
+    name: str,
+    progress_id: int,
+    size: tuple[float, float, float],
+    position: tuple[float, float, float],
+    color: tuple[int, int, int],
+    rotation: tuple[float, ...] = IDENTITY,
+) -> "Node":
+    part = map_part(name, size, position, color, rotation=rotation)
+    part.children.append(
+        Node("IntValue", "ProgressId", properties=[f'<int name="Value">{progress_id}</int>'])
+    )
+    return part
+
+
+def model(name: str) -> "Node":
+    return Node("Model", name)
+
+
+def build_straight_track() -> "Node":
+    """Linear 0..25 track along +Z, centered on X = 130."""
+    root = model("StraightTrack")
+    nodes = folder("Nodes")
+    decor = folder("Decor")
+    root.children.extend([nodes, decor])
+
+    start_z = -125.0
+    spacing = 15.0
+    origin_x = 130.0
+    intact = (118, 196, 132)
+    start_color = (94, 172, 240)
+    finish_color = (235, 204, 92)
+
+    for position in range(26):
+        if position == 0:
+            name = "Start"
+            size = (18.0, 1.0, 18.0)
+            color = start_color
+        elif position == 25:
+            name = "Finish"
+            size = (18.0, 1.0, 18.0)
+            color = finish_color
+        else:
+            name = f"Progress_{position:02d}"
+            size = (14.0, 1.0, 14.0)
+            color = intact
+        z = start_z + position * spacing
+        nodes.children.append(
+            progress_node(name, position, size, (origin_x, 1.0, z), color)
+        )
+
+    # Finish gate: two neon pillars + beam, non-collidable so it never blocks.
+    finish_z = start_z + 25 * spacing
+    for side in (-1, 1):
+        decor.children.append(
+            map_part(
+                "FinishPillar",
+                (1.0, 16.0, 1.0),
+                (origin_x + side * 9.5, 9.0, finish_z),
+                finish_color,
+                material="Neon",
+                can_collide=False,
+            )
+        )
+    decor.children.append(
+        map_part(
+            "FinishBeam",
+            (19.0, 1.4, 1.0),
+            (origin_x, 17.0, finish_z),
+            finish_color,
+            material="Neon",
+            can_collide=False,
+        )
+    )
+
+    # Start line marker.
+    decor.children.append(
+        map_part(
+            "StartMarker",
+            (18.0, 0.3, 1.0),
+            (origin_x, 1.65, start_z + 6.0),
+            start_color,
+            material="Neon",
+            can_collide=False,
+        )
+    )
+    return root
+
+
+def build_spiraling_tower() -> "Node":
+    """Ascending spiral of 0..25 nodes around a central non-collidable core."""
+    root = model("SpiralingTower")
+    nodes = folder("Nodes")
+    decor = folder("Decor")
+    root.children.extend([nodes, decor])
+
+    center_x, center_z = -120.0, 120.0
+    radius = 36.0
+    vertical_step = 4.0
+    angular_step = math.radians(30.0)
+    base_y = 2.0
+    intact = (104, 210, 226)
+    start_color = (118, 228, 160)
+    finish_color = (198, 152, 255)
+
+    for position in range(26):
+        angle = position * angular_step
+        x = center_x + math.cos(angle) * radius
+        z = center_z + math.sin(angle) * radius
+        y = base_y + position * vertical_step
+        if position == 0:
+            name = "Start"
+            size = (18.0, 1.0, 18.0)
+            color = start_color
+        elif position == 25:
+            name = "Finish"
+            size = (22.0, 2.0, 22.0)
+            color = finish_color
+        else:
+            name = f"Progress_{position:02d}"
+            size = (14.0, 1.0, 14.0)
+            color = intact
+        nodes.children.append(
+            progress_node(
+                name,
+                position,
+                size,
+                (x, y, z),
+                color,
+                rotation=yaw_matrix(angle),
+            )
+        )
+
+    # Central visual core. Radius 6 stays well inside the radius-36 spiral and
+    # is non-collidable so it can never be used as a shortcut or trap.
+    total_height = base_y + 25 * vertical_step + 8.0
+    decor.children.append(
+        map_part(
+            "CentralCore",
+            (total_height, 12.0, 12.0),
+            (center_x, total_height / 2.0, center_z),
+            (62, 66, 82),
+            rotation=rotate_z_90(),
+            material="Concrete",
+            can_collide=False,
+            shape="Cylinder",
+        )
+    )
+
+    # Finish crown at node 25.
+    finish_angle = 25 * angular_step
+    finish_x = center_x + math.cos(finish_angle) * radius
+    finish_z = center_z + math.sin(finish_angle) * radius
+    finish_y = base_y + 25 * vertical_step
+    for index in range(4):
+        angle = finish_angle + index * (math.pi / 2)
+        px = finish_x + math.cos(angle) * 11.0
+        pz = finish_z + math.sin(angle) * 11.0
+        decor.children.append(
+            map_part(
+                "FinishPost",
+                (0.8, 12.0, 0.8),
+                (px, finish_y + 7.0, pz),
+                finish_color,
+                material="Neon",
+                can_collide=False,
+            )
+        )
+    decor.children.append(
+        map_part(
+            "FinishCrown",
+            (21.0, 1.0, 21.0),
+            (finish_x, finish_y + 13.0, finish_z),
+            finish_color,
+            material="Neon",
+            can_collide=False,
+        )
+    )
+    return root
+
+
+def build_map_container() -> "Node":
+    container = folder("RankedRaceMaps")
+    container.children.append(build_straight_track())
+    container.children.append(build_spiraling_tower())
+    return container
+
+
+def write_map_assets() -> None:
+    MAPS_DIR.mkdir(parents=True, exist_ok=True)
+    for builder in (build_straight_track, build_spiraling_tower):
+        root = builder()
+        parts: list[str] = []
+        root.to_xml(1, parts)
+        header = [
+            '<?xml version="1.0" encoding="utf-8"?>',
+            '<roblox xmlns:xmime="http://www.w3.org/2005/05/xmlmime" '
+            'xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" '
+            'xsi:noNamespaceSchemaLocation="http://www.roblox.com/roblox.xsd" version="4">',
+            "\t<External>null</External>",
+            "\t<External>nil</External>",
+        ]
+        xml = "\n".join(header + parts + ["</roblox>", ""])
+        path = MAPS_DIR / f"{root.name}.rbxmx"
+        path.write_text(xml, encoding="utf-8")
+        ET.parse(path)
+        print(f"Wrote {path.relative_to(ROOT)}")
 
 _referent_counter = 0
 
@@ -44,10 +339,17 @@ def quoted(text: str) -> str:
 
 
 class Node:
-    def __init__(self, class_name: str, name: str, source: str | None = None):
+    def __init__(
+        self,
+        class_name: str,
+        name: str,
+        source: str | None = None,
+        properties: list[str] | None = None,
+    ):
         self.class_name = class_name
         self.name = name
         self.source = source
+        self.properties = properties or []
         self.children: list[Node] = []
 
     def child(self, name: str) -> "Node | None":
@@ -64,6 +366,9 @@ class Node:
         parts.append(f'{pad}<Item class="{self.class_name}" referent="{next_referent()}">')
         parts.append(f"{pad}\t<Properties>")
         parts.append(f'{pad}\t\t<string name="Name">{quoted(self.name)}</string>')
+
+        for prop in self.properties:
+            parts.append(f"{pad}\t\t{prop}")
 
         if self.class_name in ("Script", "LocalScript", "ModuleScript") and self.source is not None:
             parts.append(f'{pad}\t\t<bool name="Disabled">false</bool>')
@@ -131,6 +436,7 @@ def build() -> None:
 
     workspace = Node("Workspace", "Workspace")
     workspace.children.append(Node("Terrain", "Terrain"))
+    workspace.children.append(build_map_container())
 
     replicated = Node("ReplicatedStorage", "ReplicatedStorage")
     shared = folder("Shared")
@@ -173,6 +479,8 @@ def build() -> None:
 
     xml = "\n".join(header + parts + ["</roblox>", ""])
     OUTPUT.write_text(xml, encoding="utf-8")
+
+    write_map_assets()
 
     # Validate the generated document before declaring success.
     ET.parse(OUTPUT)
