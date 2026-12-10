@@ -20,7 +20,7 @@ local COLORS = {
 	Muted = Color3.fromRGB(156, 166, 184),
 	Green = Color3.fromRGB(86, 210, 132),
 	Red = Color3.fromRGB(240, 92, 92),
-	Gold = Color3.fromRGB(232, 194, 92),
+	Gold = Color3.fromRGB(254, 235, 34),
 	Orange = Color3.fromRGB(236, 164, 72),
 	Blue = Color3.fromRGB(88, 158, 245),
 	Dark = Color3.fromRGB(29, 20, 22),
@@ -57,6 +57,7 @@ local targetList
 local targetHint
 
 local questionPanel
+local positionPanel
 local categoryLabel
 local positionLabel
 local timerLabel
@@ -129,11 +130,21 @@ local function frame(parent, name, color, transparency)
 	return value
 end
 
-local function label(parent, name, text, size, color)
+local function label(parent, name, text, size, color, hierarchy)
+	hierarchy = hierarchy or "default"
+
 	local value = Instance.new("TextLabel")
+
+	if hierarchy == "h1" then
+		value.Font = Enum.Font.Bangers
+	elseif hierarchy == "h2" then
+		value.Font = Enum.Font.GothamBlack
+	else
+		value.Font = Enum.Font.GothamBold
+	end
+
 	value.Name = name
 	value.BackgroundTransparency = 1
-	value.Font = Enum.Font.GothamBold
 	value.Text = text or ""
 	value.TextColor3 = color or COLORS.Text
 	value.TextSize = size or 18
@@ -282,7 +293,7 @@ local function makeRacePanel()
 	corner(racerPanel, 12)
 	stroke(racerPanel, COLORS.PanelLight, 1)
 
-	local header = label(racerPanel, "Header", "RACERS", 16, COLORS.Gold)
+	local header = label(racerPanel, "Header", "RACERS", 16, COLORS.Gold, "h1")
 	header.Size = UDim2.new(1, -16, 0, 30)
 	header.Position = UDim2.new(0, 8, 0, 4)
 	header.TextScaled = true
@@ -331,7 +342,7 @@ local function makePowerups()
 	corner(powerPanel, 12)
 	stroke(powerPanel, COLORS.PanelLight, 1)
 
-	local header = label(powerPanel, "Header", "POWER-UPS", 16, COLORS.Gold)
+	local header = label(powerPanel, "Header", "POWER-UPS", 16, COLORS.Gold, "h1")
 	header.Size = UDim2.new(1, -16, 0, 28)
 	header.Position = UDim2.new(0, 8, 0, 3)
 	header.TextScaled = true
@@ -404,7 +415,7 @@ local function makeTargetPanel()
 	corner(targetPanel, 12)
 	stroke(targetPanel, COLORS.Orange, 1.5)
 
-	local header = label(targetPanel, "Header", "CHOOSE TARGET", 15, COLORS.Orange)
+	local header = label(targetPanel, "Header", "CHOOSE TARGET", 15, COLORS.Orange, "h1")
 	header.Size = UDim2.new(1, -16, 0, 28)
 	header.Position = UDim2.new(0, 8, 0, 4)
 	header.TextScaled = true
@@ -448,19 +459,25 @@ local function makeQuestionPanel()
 	questionPanel.Visible = false
 	corner(questionPanel, 14)
 	stroke(questionPanel, COLORS.Gold, 1.2)
+	
+	positionPanel = frame(questionPanel, "PositionPanel", COLORS.Gold, 0.03)
+	positionPanel.Size = UDim2.new(0.25, 0, 0.1, 0)
+	positionPanel.Position = UDim2.new(0.375, 0, 0, -10)
+	corner(positionPanel, 14)
+	padding(positionPanel, 2)
 
 	categoryLabel = label(questionPanel, "Category", "CATEGORY", 14, COLORS.Gold)
 	categoryLabel.Size = UDim2.new(0.36, -12, 0, 20)
 	categoryLabel.Position = UDim2.new(0, 12, 0, 8)
 	categoryLabel.TextScaled = true
 
-	positionLabel = label(questionPanel, "Position", "POSITION 0 / 25", 13, COLORS.Muted)
-	positionLabel.Size = UDim2.new(0.3, 0, 0, 20)
-	positionLabel.Position = UDim2.new(0.35, 0, 0, 8)
+	positionLabel = label(positionPanel, "Position", "PLATFORM 0 / 25", 13, COLORS.Dark, "h1")
+	positionLabel.Size = UDim2.new(1, 0, 0, 20)
+	positionLabel.Position = UDim2.new(0, 0, 0, 0)
 	positionLabel.TextXAlignment = Enum.TextXAlignment.Center
 	positionLabel.TextScaled = true
 
-	timerLabel = label(questionPanel, "Timer", "7.0", 22, COLORS.Gold)
+	timerLabel = label(questionPanel, "Timer", "7.0", 22, COLORS.Gold, "h1")
 	timerLabel.Size = UDim2.new(0.2, -12, 0, 24)
 	timerLabel.Position = UDim2.new(0.8, 0, 0, 4)
 	timerLabel.TextXAlignment = Enum.TextXAlignment.Right
