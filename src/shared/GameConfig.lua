@@ -22,6 +22,12 @@ GameConfig.MaxPlayers = 50
 GameConfig.DevMode = true
 GameConfig.DevMinPlayers = 1
 
+-- DevMode convenience: when this names a mode, every player in the lobby is
+-- moved onto that mode platform and queued automatically, so a playtest goes
+-- straight into a match without pressing READY. Honoured only while DevMode
+-- is true. Set to nil before a real release.
+GameConfig.DevAutoReadyMode = "RankedRace" :: string?
+
 GameConfig.InitialHealth = 3
 GameConfig.MaxHealth = 3
 GameConfig.DamagePerMiss = 1

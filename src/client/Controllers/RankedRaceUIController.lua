@@ -17,6 +17,7 @@ local RankedRaceUIController = {}
 local CANVAS_WIDTH = 1672
 local CANVAS_HEIGHT = 941
 local TOPBAR_RIGHT_EDGE = 225
+local TOP_WIDGET_WIDTH = 230
 local TOPBAR_FALLBACK_Y = 0
 local TOPBAR_FALLBACK_HEIGHT = 36
 local TOPBAR_OFFSET_Y = 15
@@ -307,29 +308,6 @@ local function ring(parent, color, position, size, thickness)
 	return value
 end
 
--- Checkered flag placeholder drawn with frames until a final icon asset exists.
-local function checkerFlag(parent, name)
-	local flag = frame(parent, name, COLORS.Panel, 1)
-
-	local pole = frame(flag, "Pole", COLORS.Text, 0)
-	pole.Size = UDim2.fromScale(0.08, 1)
-	corner(pole, 2)
-
-	local cloth = frame(flag, "Cloth", COLORS.Text, 0)
-	cloth.Position = UDim2.fromScale(0.1, 0)
-	cloth.Size = UDim2.fromScale(0.9, 0.6)
-	for row = 1, 2 do
-		for column = 1, 3 do
-			if (row + column) % 2 == 0 then
-				local square = frame(cloth, `Square_{row}_{column}`, COLORS.Dark, 0)
-				square.Size = UDim2.fromScale(1 / 3, 1 / 2)
-				square.Position = UDim2.fromScale((column - 1) / 3, (row - 1) / 2)
-			end
-		end
-	end
-	return flag
-end
-
 local function renderStages()
 	local items = {}
 	local lastShown = nil
@@ -399,60 +377,52 @@ local function makeTopBar()
 	topRow.Position = UDim2.new(0, TOPBAR_RIGHT_EDGE, 0, rowY)
 	topRow.Size = UDim2.new(1, -(TOPBAR_RIGHT_EDGE + SIDE_MARGIN), 0, rowHeight)
 
+	-- Header, progress, and crumble share the same width (TOP_WIDGET_WIDTH).
 	local header = frame(topRow, "RaceHeader", COLORS.Panel, 0.04)
 	header.Position = UDim2.fromScale(0, 0)
-	header.Size = UDim2.fromScale(0.5, 1)
+	header.Size = UDim2.new(0, TOP_WIDGET_WIDTH, 1, 0)
 	corner(header, 12)
 	stroke(header, COLORS.Dark, 4)
 
-	local flag = checkerFlag(header, "FlagIcon")
-	flag.Size = UDim2.new(0.12, 0, 0.66, 0)
-	flag.Position = UDim2.new(0.03, 0, 0.17, 0)
-
-	local title = label(header, "Title", "RANKED RACE", 40, COLORS.Text, "h1")
-	title.Size = UDim2.new(0.8, 0, 0.8, 0)
-	title.Position = UDim2.new(0.18, 0, 0.1, 0)
+	local title = label(header, "Title", "RANKED RACE", 30, COLORS.Text, "h1")
+	title.Size = UDim2.new(1, -24, 1, 0)
+	title.Position = UDim2.new(0, 12, 0, 0)
+	title.TextXAlignment = Enum.TextXAlignment.Center
 	title.TextScaled = true
-	sizeLimit(title, 18, 40)
+	sizeLimit(title, 14, 30)
 	textStroke(title, COLORS.Dark, 3)
 
-	local progress = frame(topRow, "ProgressPanel", COLORS.Panel, 0.04)
-	progress.Position = UDim2.fromScale(0.52, 0)
-	progress.Size = UDim2.fromScale(0.23, 1)
-	corner(progress, 12)
-	stroke(progress, COLORS.Dark, 4)
+	-- Yellow tab in the style of the question header.
+	-- Centered on screen, on the same row as the topbar widgets.
+	local progress = frame(root, "ProgressPanel", COLORS.Gold, 0)
+	progress.AnchorPoint = Vector2.new(0.5, 0)
+	progress.Position = UDim2.new(0.5, 0, 0, rowY)
+	progress.Size = UDim2.new(0, TOP_WIDGET_WIDTH, 0, rowHeight)
+	corner(progress, 10)
+	stroke(progress, COLORS.Dark, 3)
 
-	local progressHeading = label(progress, "Heading", "PROGRESS", 24, COLORS.Gold, "h1")
-	progressHeading.Size = UDim2.new(0.9, 0, 0.36, 0)
-	progressHeading.Position = UDim2.new(0.05, 0, 0.06, 0)
-	progressHeading.TextXAlignment = Enum.TextXAlignment.Center
-	progressHeading.TextScaled = true
-	sizeLimit(progressHeading, 12, 24)
-	textStroke(progressHeading, COLORS.Dark, 2)
-
-	globalLabel = label(progress, "GlobalPeak", "0 / 25", 38, COLORS.Text, "h2")
-	globalLabel.Size = UDim2.new(0.9, 0, 0.52, 0)
-	globalLabel.Position = UDim2.new(0.05, 0, 0.42, 0)
+	globalLabel = label(progress, "GlobalPeak", "PROGRESS 0 / 25", 26, COLORS.Dark, "h1")
+	globalLabel.Size = UDim2.new(1, -16, 1, 0)
+	globalLabel.Position = UDim2.new(0, 8, 0, 0)
 	globalLabel.TextXAlignment = Enum.TextXAlignment.Center
 	globalLabel.TextScaled = true
-	sizeLimit(globalLabel, 14, 38)
+	sizeLimit(globalLabel, 12, 26)
 
 	local crumble = frame(topRow, "CrumblePanel", COLORS.Red, 0.04)
-	crumble.Position = UDim2.fromScale(0.77, 0)
-	crumble.Size = UDim2.fromScale(0.23, 1)
+	crumble.AnchorPoint = Vector2.new(1, 0)
+	crumble.Position = UDim2.fromScale(1, 0)
+	crumble.Size = UDim2.new(0, TOP_WIDGET_WIDTH, 1, 0)
 	corner(crumble, 12)
 	stroke(crumble, COLORS.Dark, 4)
 
-	local crumbleHeading = label(crumble, "Heading", "CRUMBLE BELOW", 22, COLORS.Text, "h1")
-	crumbleHeading.Size = UDim2.new(0.62, 0, 0.8, 0)
-	crumbleHeading.Position = UDim2.new(0.05, 0, 0.1, 0)
-	crumbleHeading.TextScaled = true
-	sizeLimit(crumbleHeading, 12, 22)
+	local crumbleHeading = label(crumble, "Heading", "CRUMBLE BELOW", 26, COLORS.Text, "h1")
+	crumbleHeading.Size = UDim2.new(0.7, 0, 0.8, 0)
+	crumbleHeading.Position = UDim2.new(0.04, 0, 0.1, 0)
 	textStroke(crumbleHeading, COLORS.Dark, 2)
 
 	thresholdLabel = label(crumble, "Threshold", "0", 46, COLORS.Text, "h2")
-	thresholdLabel.Size = UDim2.new(0.28, 0, 0.9, 0)
-	thresholdLabel.Position = UDim2.new(0.68, 0, 0.05, 0)
+	thresholdLabel.Size = UDim2.new(0.2, 0, 0.9, 0)
+	thresholdLabel.Position = UDim2.new(0.76, 0, 0.05, 0)
 	thresholdLabel.TextXAlignment = Enum.TextXAlignment.Center
 	thresholdLabel.TextScaled = true
 	sizeLimit(thresholdLabel, 18, 46)
@@ -1296,7 +1266,7 @@ function RankedRaceUIController.SetRaceState(payload)
 
 	root.Visible = true
 	finishPosition = payload.finishPosition or finishPosition
-	globalLabel.Text = `{payload.globalPeak or 0} / {finishPosition}`
+	globalLabel.Text = `PROGRESS {payload.globalPeak or 0} / {finishPosition}`
 	thresholdLabel.Text = tostring(payload.destructionThreshold or 0)
 
 	latestPlatforms = payload.platforms or {}

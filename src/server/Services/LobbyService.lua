@@ -70,6 +70,10 @@ local started = false
 local tickThread: thread? = nil
 local lastSignRefresh = 0
 
+-- DevMode helper: when GameConfig.DevAutoReadyMode names a mode, lobby players
+-- are placed on that mode platform and queued automatically.
+local devAutoMode: string? = nil
+
 -- ---------------------------------------------------------------------------
 -- Helpers
 -- ---------------------------------------------------------------------------
@@ -142,6 +146,27 @@ local function platformOf(player: Player): string?
 		end
 	end
 	return nil
+end
+
+-- DevMode only: move a lobby character onto the mode platform so the
+-- server-side platform check above can pass without manual walking.
+local function placeOnModePlatform(player: Player, modeId: string): boolean
+	local zone = zones[modeId]
+	local character = player.Character
+	if not zone or not zone.Parent or not character then
+		return false
+	end
+
+	local root = character:FindFirstChild("HumanoidRootPart")
+	if not root then
+		root = character.PrimaryPart
+	end
+	if not root or not root:IsA("BasePart") then
+		return false
+	end
+
+	character:PivotTo(CFrame.new(zone.Position + Vector3.new(0, -zone.Size.Y / 2 + 3, 0)))
+	return true
 end
 
 local function queueSnapshot(): any
@@ -481,6 +506,56 @@ local function reject(player: Player, modeId: string?, reason: string)
 	sendState(player)
 end
 
+-- Shared join path for a client READY request and for dev auto-ready.
+-- Validates the same rules either way: mode enabled, player physically on the
+-- mode platform, not already queued, and the queue accepting players.
+local function joinQueue(player: Player, modeId: string): (boolean, string?)
+	local mode = ModeConfig.Get(modeId)
+	if not mode.enabled then
+		return false, "This mode is unavailable"
+	end
+
+	-- SDD §7.3.4: server validates the player is actually on the platform.
+	if platformOf(player) ~= modeId then
+		return false, `Stand on the {mode.shortLabel} platform to ready up`
+	end
+
+	if playerMode[player.UserId] then
+		return false, "You are already in another queue"
+	end
+
+	local queue = queues[modeId]
+	if not queue then
+		return false, "This mode is unavailable"
+	end
+
+	if
+		queue.state == QueueState.LOCKED
+		or queue.state == QueueState.DISPATCHING
+		or queue.state == QueueState.COOLDOWN
+	then
+		return false, "Queue is locked - wait for the next round"
+	end
+
+	if #queue.players >= mode.maxPlayers then
+		return false, "Queue is full"
+	end
+
+	table.insert(queue.players, player)
+	playerMode[player.UserId] = modeId
+	playerState[player.UserId] = PlayerState.READY
+	platformExitAt[player.UserId] = nil
+	lastReason[player.UserId] = nil
+
+	evaluateQueue(modeId)
+	AnalyticsService.RecordLobbyEvent("QueueReady", modeId)
+
+	broadcastQueues()
+	broadcastPanels()
+	refreshSigns()
+	return true, nil
+end
+
 function LobbyService.HandleReady(player: Player, payload: any)
 	if typeof(payload) ~= "table" then
 		return
@@ -502,55 +577,10 @@ function LobbyService.HandleReady(player: Player, payload: any)
 		return
 	end
 
-	local mode = ModeConfig.Get(modeId)
-	if not mode.enabled then
-		reject(player, modeId, "This mode is unavailable")
-		return
+	local joined, reason = joinQueue(player, modeId)
+	if not joined then
+		reject(player, modeId, reason or "Unable to queue right now")
 	end
-
-	-- SDD §7.3.4: server validates the player is actually on the platform.
-	if platformOf(player) ~= modeId then
-		reject(player, modeId, `Stand on the {mode.shortLabel} platform to ready up`)
-		return
-	end
-
-	if playerMode[player.UserId] then
-		reject(player, modeId, "You are already in another queue")
-		return
-	end
-
-	local queue = queues[modeId]
-	if not queue then
-		reject(player, modeId, "This mode is unavailable")
-		return
-	end
-
-	if
-		queue.state == QueueState.LOCKED
-		or queue.state == QueueState.DISPATCHING
-		or queue.state == QueueState.COOLDOWN
-	then
-		reject(player, modeId, "Queue is locked - wait for the next round")
-		return
-	end
-
-	if #queue.players >= mode.maxPlayers then
-		reject(player, modeId, "Queue is full")
-		return
-	end
-
-	table.insert(queue.players, player)
-	playerMode[player.UserId] = modeId
-	playerState[player.UserId] = PlayerState.READY
-	platformExitAt[player.UserId] = nil
-	lastReason[player.UserId] = nil
-
-	evaluateQueue(modeId)
-	AnalyticsService.RecordLobbyEvent("QueueReady", modeId)
-
-	broadcastQueues()
-	broadcastPanels()
-	refreshSigns()
 end
 
 function LobbyService.HandleUnready(player: Player, payload: any)
@@ -825,6 +855,25 @@ local function tick()
 		end
 	end
 
+	-- DevMode auto-ready: keep lobby players on the target platform and in its
+	-- queue so a playtest starts without pressing READY. It reuses the same
+	-- server-side validation as a manual request.
+	local autoMode = devAutoMode
+	if autoMode then
+		for _, player in ipairs(Players:GetPlayers()) do
+			if stateOf(player) == PlayerState.LOBBY then
+				if platformOf(player) ~= autoMode then
+					placeOnModePlatform(player, autoMode)
+				else
+					local queue = queues[autoMode]
+					if queue and queue.state == QueueState.WAITING then
+						joinQueue(player, autoMode)
+					end
+				end
+			end
+		end
+	end
+
 	for _, modeId in ipairs(ModeConfig.Order) do
 		local queue = queues[modeId]
 		if queue then
@@ -853,6 +902,19 @@ function LobbyService.Start()
 
 	zones = MapBuilder.GetModeZones()
 	signs = MapBuilder.GetModeSigns()
+
+	local configured = GameConfig.DevAutoReadyMode
+	devAutoMode = nil
+	if GameConfig.DevMode and type(configured) == "string" then
+		local resolved = ModeConfig.Resolve(configured)
+		if resolved and ModeConfig.Get(resolved).enabled then
+			devAutoMode = resolved
+		end
+	end
+	local autoMode = devAutoMode
+	if autoMode then
+		print(`[LobbyService] Dev auto-ready enabled for {autoMode}; READY is not required`)
+	end
 
 	for _, modeId in ipairs(ModeConfig.Order) do
 		local mode = ModeConfig.Get(modeId)

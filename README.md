@@ -36,10 +36,13 @@ roster, dan hasil match semuanya diputuskan server.
 ### Single player (development)
 
 1. Buka `TrueOrFalse.rbxlx` di Roblox Studio.
-2. Tekan **Play** (F5).
-3. Jalan ke salah satu platform mode di belakang spawn lobby.
-4. Tekan **READY** di panel kanan. Dengan `GameConfig.DevMode = true`
-   minimum tiap mode menjadi 1 pemain dan countdown dipersingkat
+2. Tekan **Play** (F5). Dengan `GameConfig.DevMode = true` dan
+   `GameConfig.DevAutoReadyMode = "RankedRace"` (default), karaktermu otomatis
+   dipindah ke platform Ranked Race dan langsung masuk antrean, jadi tidak
+   perlu klik READY. Setelah countdown dev selesai, race dimulai.
+3. Ingin memilih mode sendiri? Set `GameConfig.DevAutoReadyMode = nil`, lalu
+   jalan ke salah satu platform mode dan tekan **READY**. Dengan `DevMode =
+   true` minimum tiap mode menjadi 1 pemain dan countdown dipersingkat
    (`DevQueueCountdown`), jadi match langsung berjalan.
 
 ### Multiplayer di Studio
@@ -48,12 +51,14 @@ roster, dan hasil match semuanya diputuskan server.
 2. Set **Players** = 2–4 (bisa sampai 8).
 3. **Start**. Setiap client punya karakter sendiri di lobby yang sama.
 4. Setiap pemain harus berdiri di platform mode dan menekan READY.
+   Dengan `DevAutoReadyMode` aktif, semua client otomatis antre di mode itu.
 5. Match dimulai hanya untuk roster yang sudah READY, setelah countdown
    server selesai.
 
 ### Sebelum publish
 
 - Set `GameConfig.DevMode = false` agar minimum mengikuti `ModeConfig`.
+- Set `GameConfig.DevAutoReadyMode = nil` agar pemain memilih mode sendiri.
 - Aktifkan **Game Settings → Security → Enable Studio Access to API Services**
   supaya DataStore berfungsi.
 

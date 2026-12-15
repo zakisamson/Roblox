@@ -10,6 +10,7 @@ setelah membuka `TrueOrFalse.rbxlx`.
 | Uji | Setup |
 |---|---|
 | Single player | `GameConfig.DevMode = true`, tekan Play |
+| Auto-masuk Ranked Race | `GameConfig.DevMode = true` + `DevAutoReadyMode = "RankedRace"` (tanpa klik READY) |
 | 2 pemain | Test → Clients and Servers → Players = 2 |
 | 8 pemain | Test → Clients and Servers → Players = 8 (perlu RAM cukup) |
 | 20 pemain | Gunakan server live/test, bukan Studio lokal |
@@ -18,6 +19,8 @@ setelah membuka `TrueOrFalse.rbxlx`.
 Untuk mempercepat pengujian, sementara ubah di `GameConfig`:
 
 - `DevMode = true` (minimum 1 pemain per mode, countdown 3 detik)
+- `DevAutoReadyMode = "RankedRace"` untuk auto-antre tanpa klik READY
+  (set `nil` saat menguji alur lobby/ready manual)
 - `DevQueueCountdown = 2`, `DevFullQueueCountdown = 1`
 - `ResultsDuration = 5`
 - `SessionDuration = 60` (akan memotong match, berguna untuk uji end condition)
@@ -27,6 +30,10 @@ Kembalikan ke nilai SDD setelah selesai.
 ---
 
 ## 2. Lobby, mode & ready-up (Lobby SDD v1.0)
+
+> Jalankan bagian ini dengan `GameConfig.DevAutoReadyMode = nil`, karena
+> auto-ready memindahkan pemain ke platform Ranked Race dan langsung
+> mengantrekannya.
 
 | # | Skenario | Ekspektasi |
 |---|---|---|
