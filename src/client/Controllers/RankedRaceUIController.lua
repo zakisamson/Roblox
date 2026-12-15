@@ -408,10 +408,11 @@ local function makeTopBar()
 	globalLabel.TextScaled = true
 	sizeLimit(globalLabel, 12, 26)
 
-	local crumble = frame(topRow, "CrumblePanel", COLORS.Red, 0.04)
+	-- Mirrors the header's inset from the left, so the gap to progress matches the gap from the header.
+	local crumble = frame(root, "CrumblePanel", COLORS.Red, 0.04)
 	crumble.AnchorPoint = Vector2.new(1, 0)
-	crumble.Position = UDim2.fromScale(1, 0)
-	crumble.Size = UDim2.new(0, TOP_WIDGET_WIDTH, 1, 0)
+	crumble.Position = UDim2.new(1, -TOPBAR_RIGHT_EDGE, 0, rowY)
+	crumble.Size = UDim2.new(0, TOP_WIDGET_WIDTH, 0, rowHeight)
 	corner(crumble, 12)
 	stroke(crumble, COLORS.Dark, 4)
 
