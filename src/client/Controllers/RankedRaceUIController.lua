@@ -13,35 +13,69 @@ local localPlayer = Players.LocalPlayer
 
 local RankedRaceUIController = {}
 
+-- Layout reference: docs/TRIVIA_RACE_UI_REQUIREMENTS.md (1672 x 941 canvas).
+local CANVAS_WIDTH = 1672
+local CANVAS_HEIGHT = 941
+local TOPBAR_RIGHT_EDGE = 225
+local TOPBAR_FALLBACK_Y = 0
+local TOPBAR_FALLBACK_HEIGHT = 36
+local TOPBAR_OFFSET_Y = 15
+local SIDE_MARGIN = 18
+local STAGE_STRIP_Y = 70
+local STAGE_STRIP_HEIGHT = 50
+local STAGE_CELL_SIZE = 38
+local DEFAULT_FINISH = 25
+local ELLIPSIS = "..."
+local STAGE_SLOT_COUNT = 16
+
 local COLORS = {
-	Panel = Color3.fromRGB(20, 24, 34),
-	PanelLight = Color3.fromRGB(34, 40, 54),
-	Text = Color3.fromRGB(242, 245, 250),
-	Muted = Color3.fromRGB(156, 166, 184),
-	Green = Color3.fromRGB(86, 210, 132),
-	Red = Color3.fromRGB(240, 92, 92),
-	Gold = Color3.fromRGB(254, 235, 34),
-	Orange = Color3.fromRGB(236, 164, 72),
-	Blue = Color3.fromRGB(88, 158, 245),
-	Dark = Color3.fromRGB(29, 20, 22),
+	Panel = Color3.fromRGB(25, 31, 47),
+	PanelLight = Color3.fromRGB(39, 48, 67),
+	Dark = Color3.fromRGB(7, 10, 18),
+	Text = Color3.fromRGB(255, 255, 255),
+	Muted = Color3.fromRGB(205, 211, 222),
+	Gold = Color3.fromRGB(255, 211, 25),
+	Green = Color3.fromRGB(17, 200, 46),
+	Red = Color3.fromRGB(226, 31, 40),
+	Blue = Color3.fromRGB(20, 111, 245),
+	Purple = Color3.fromRGB(126, 35, 223),
+	Orange = Color3.fromRGB(222, 111, 17),
+	Upcoming = Color3.fromRGB(84, 92, 110),
+	Silver = Color3.fromRGB(190, 198, 212),
+}
+
+local EFFECT_ROWS = {
+	{ kind = "SelfBuff", color = COLORS.Green },
+	{ kind = "TargetedDebuff", color = COLORS.Orange },
+	{ kind = "GlobalDebuff", color = COLORS.Purple },
+}
+
+local RANK_COLORS = {
+	[1] = COLORS.Gold,
+	[2] = COLORS.Silver,
+	[3] = COLORS.Orange,
 }
 
 local screenGui
 local root
 
-local topBar
 local globalLabel
 local thresholdLabel
-local phaseLabel
-
-local trackFrame
-local markerLayer
-local segments = {}
-local peakLabel
+local stageStrip
+local stageSlots = {}
+local noticeLabel
+local latestPlatforms = {}
+local localPosition = 0
+local finishPosition = DEFAULT_FINISH
 
 local racerPanel
 local racerList
 local racerRows = {}
+local boardTabWins
+local boardTabAnswers
+local boardMode = "Wins"
+local boardData = { kind = "race", items = {} }
+local renderBoard
 
 local powerPanel
 local selfButton
@@ -52,21 +86,26 @@ local globalButton
 local globalCount
 local globalCooldownLabel
 
+local effectValues = {}
+
 local targetPanel
 local targetList
 local targetHint
 
-local questionPanel
-local positionPanel
-local categoryLabel
-local positionLabel
+local timerPanel
 local timerLabel
 local timerFill
+
+local questionPanel
+local positionLabel
+local categoryLabel
 local escapeLabel
 local statementLabel
 local trueButton
 local falseButton
-local answerRow
+local trueButtonStroke
+local falseButtonStroke
+local answerIconBars = {}
 
 local feedbackPanel
 local feedbackTitle
@@ -78,9 +117,9 @@ local eliminatedOverlay
 local eliminatedReason
 
 local resultsPanel
+local resultsBanner
 local resultsTitle
 local resultsWinner
-local resultsList
 local resultsCountdown
 
 local answerHandler = nil
@@ -111,13 +150,14 @@ local function stroke(instance, color, thickness)
 	value.Parent = instance
 end
 
-local function padding(instance, amount)
-	local value = Instance.new("UIPadding")
-	value.PaddingLeft = UDim.new(0, amount)
-	value.PaddingRight = UDim.new(0, amount)
-	value.PaddingTop = UDim.new(0, amount)
-	value.PaddingBottom = UDim.new(0, amount)
+-- Contextual stroke on a text object outlines the glyphs, not the frame.
+local function textStroke(instance, color, thickness)
+	local value = Instance.new("UIStroke")
+	value.Color = color
+	value.Thickness = thickness or 3
+	value.ApplyStrokeMode = Enum.ApplyStrokeMode.Contextual
 	value.Parent = instance
+	return value
 end
 
 local function frame(parent, name, color, transparency)
@@ -130,18 +170,42 @@ local function frame(parent, name, color, transparency)
 	return value
 end
 
+local function sizeLimit(instance, minSize, maxSize)
+	local value = Instance.new("UITextSizeConstraint")
+	value.MinTextSize = minSize
+	value.MaxTextSize = maxSize
+	value.Parent = instance
+end
+
+-- Roblox has no letter spacing property, so tracking is faked by inserting
+-- spaces between characters. Render-only: don't use the result for data,
+-- comparisons or TextService measurement of the raw string.
+-- U+200A HAIR SPACE is roughly half the width of U+2009 THIN SPACE.
+local TRACK_SPACE = "\u{200A}"
+
+local function tracked(text: string, spaces: number?): string
+	local gap = string.rep(TRACK_SPACE, spaces or 1)
+	local chars = {}
+	for i = 1, #text do
+		chars[i] = text:sub(i, i)
+	end
+	return table.concat(chars, gap)
+end
+
+local function hierarchyFont(hierarchy): Enum.Font
+	if hierarchy == "h1" then
+		return Enum.Font.Bangers
+	elseif hierarchy == "h2" then
+		return Enum.Font.GothamBlack
+	end
+	return Enum.Font.GothamBold
+end
+
 local function label(parent, name, text, size, color, hierarchy)
 	hierarchy = hierarchy or "default"
 
 	local value = Instance.new("TextLabel")
-
-	if hierarchy == "h1" then
-		value.Font = Enum.Font.Bangers
-	elseif hierarchy == "h2" then
-		value.Font = Enum.Font.GothamBlack
-	else
-		value.Font = Enum.Font.GothamBold
-	end
+	value.Font = hierarchyFont(hierarchy)
 
 	value.Name = name
 	value.BackgroundTransparency = 1
@@ -154,14 +218,14 @@ local function label(parent, name, text, size, color, hierarchy)
 	return value
 end
 
-local function textButton(parent, name, text, color)
+local function textButton(parent, name, text, color, hierarchy)
 	local value = Instance.new("TextButton")
 	value.Name = name
 	value.BackgroundColor3 = color
 	value.BackgroundTransparency = 0.05
 	value.BorderSizePixel = 0
 	value.AutoButtonColor = true
-	value.Font = Enum.Font.GothamBlack
+	value.Font = if hierarchy then hierarchyFont(hierarchy) else Enum.Font.GothamBlack
 	value.Text = text
 	value.TextColor3 = COLORS.Text
 	value.TextSize = 18
@@ -173,194 +237,397 @@ end
 
 local function formatSeconds(seconds)
 	if seconds <= 0 then
-		return "0.0"
+		return "0.0s"
 	end
-	return string.format("%.1f", seconds)
+	return string.format("%.1fs", seconds)
+end
+
+local function formatModifier(total)
+	if total == 0 then
+		return "0"
+	end
+	return string.format("%+d", total)
+end
+
+-- Places an element using the 1672 x 941 reference canvas from the spec.
+local function canvasRect(instance, x, y, width, height)
+	instance.Position = UDim2.fromScale(x / CANVAS_WIDTH, y / CANVAS_HEIGHT)
+	instance.Size = UDim2.fromScale(width / CANVAS_WIDTH, height / CANVAS_HEIGHT)
+end
+
+
+
+-- Yellow header tab that straddles the top edge of its parent panel.
+local function tab(parent, name, text, widthScale, color)
+	local value = frame(parent, name, color or COLORS.Gold, 0)
+	value.AnchorPoint = Vector2.new(0.5, 0.5)
+	value.Position = UDim2.new(0.5, 0, 0, 0)
+	value.Size = UDim2.new(widthScale, 0, 0, 44)
+	corner(value, 10)
+	stroke(value, COLORS.Dark, 3)
+
+	local title = label(value, "Title", text, 26, COLORS.Dark, "h1")
+	title.Size = UDim2.new(1, -12, 1, -6)
+	title.Position = UDim2.new(0, 6, 0, 0)
+	title.TextXAlignment = Enum.TextXAlignment.Center
+	title.TextScaled = true
+	sizeLimit(title, 12, 26)
+	return value, title
+end
+
+-- Rounded or rotated shape placed by its center, used to draw icons without assets.
+local function part(parent, color, position, size, rotation, round)
+	local value = frame(parent, "Part", color, 0)
+	value.AnchorPoint = Vector2.new(0.5, 0.5)
+	value.Position = position
+	value.Size = size
+	value.Rotation = rotation or 0
+	if round then
+		local rounding = Instance.new("UICorner")
+		rounding.CornerRadius = UDim.new(0.5, 0)
+		rounding.Parent = value
+	else
+		corner(value, 3)
+	end
+	return value
+end
+
+local function ring(parent, color, position, size, thickness)
+	local value = frame(parent, "Ring", color, 1)
+	value.AnchorPoint = Vector2.new(0.5, 0.5)
+	value.Position = position
+	value.Size = size
+	local rounding = Instance.new("UICorner")
+	rounding.CornerRadius = UDim.new(0.5, 0)
+	rounding.Parent = value
+	local outline = Instance.new("UIStroke")
+	outline.Color = color
+	outline.Thickness = thickness
+	outline.Parent = value
+	return value
+end
+
+-- Checkered flag placeholder drawn with frames until a final icon asset exists.
+local function checkerFlag(parent, name)
+	local flag = frame(parent, name, COLORS.Panel, 1)
+
+	local pole = frame(flag, "Pole", COLORS.Text, 0)
+	pole.Size = UDim2.fromScale(0.08, 1)
+	corner(pole, 2)
+
+	local cloth = frame(flag, "Cloth", COLORS.Text, 0)
+	cloth.Position = UDim2.fromScale(0.1, 0)
+	cloth.Size = UDim2.fromScale(0.9, 0.6)
+	for row = 1, 2 do
+		for column = 1, 3 do
+			if (row + column) % 2 == 0 then
+				local square = frame(cloth, `Square_{row}_{column}`, COLORS.Dark, 0)
+				square.Size = UDim2.fromScale(1 / 3, 1 / 2)
+				square.Position = UDim2.fromScale((column - 1) / 3, (row - 1) / 2)
+			end
+		end
+	end
+	return flag
+end
+
+local function renderStages()
+	local items = {}
+	local lastShown = nil
+	for position = 1, finishPosition do
+		local shown = position <= 6
+			or position == finishPosition
+			or (position >= localPosition - 2 and position <= localPosition + 3)
+		if shown then
+			if lastShown and position - lastShown > 1 then
+				table.insert(items, ELLIPSIS)
+			end
+			table.insert(items, position)
+			lastShown = position
+		end
+	end
+
+	for index, slot in ipairs(stageSlots) do
+		local item = items[index]
+		if item == nil then
+			slot.cell.Visible = false
+		elseif item == ELLIPSIS then
+			slot.cell.Visible = true
+			slot.cell.BackgroundTransparency = 1
+			slot.text.Text = ELLIPSIS
+			slot.text.TextColor3 = COLORS.Muted
+			slot.pointer.Visible = false
+		else
+			local state = latestPlatforms[item + 1] or "Intact"
+			local color = COLORS.Upcoming
+			if state == "Crumbled" then
+				color = COLORS.Dark
+			elseif item == localPosition then
+				color = COLORS.Blue
+			elseif item < localPosition then
+				color = COLORS.Green
+			elseif state == "Unstable" then
+				color = COLORS.Orange
+			end
+
+			slot.cell.Visible = true
+			slot.cell.BackgroundTransparency = 0
+			slot.cell.BackgroundColor3 = color
+			slot.text.Text = tostring(item)
+			slot.text.TextColor3 = if state == "Crumbled" then COLORS.Muted else COLORS.Text
+			slot.pointer.Visible = item == localPosition
+		end
+	end
+end
+
+-- Reads the Roblox topbar's top-left widget so the row matches its Y and height.
+local function topbarRect()
+	local ok, control = pcall(function()
+		return game:GetService("CoreGui").RobloxGui:FindFirstChild("TopLeftControl", true)
+	end)
+	if ok and control and control.AbsoluteSize.Y > 0 then
+		return control.AbsolutePosition.Y, control.AbsoluteSize.Y
+	end
+	return TOPBAR_FALLBACK_Y, TOPBAR_FALLBACK_HEIGHT
 end
 
 local function makeTopBar()
-	topBar = frame(root, "TopBar", COLORS.Panel, 0.06)
-	topBar.Size = UDim2.new(0.96, 0, 0.072, 0)
-	topBar.Position = UDim2.new(0.02, 0, 0.012, 0)
-	corner(topBar, 12)
-	stroke(topBar, COLORS.Gold, 1)
+	local baseY, rowHeight = topbarRect()
+	local rowY = baseY + TOPBAR_OFFSET_Y
 
-	local title = label(topBar, "Title", "RANKED RACE", 26, COLORS.Gold)
-	title.Size = UDim2.new(0.22, -10, 1, 0)
-	title.Position = UDim2.new(0.012, 0, 0, 0)
+	-- Invisible parent aligned with the Roblox topbar row (right of its buttons).
+	local topRow = frame(root, "TopRow", COLORS.Panel, 1)
+	topRow.Position = UDim2.new(0, TOPBAR_RIGHT_EDGE, 0, rowY)
+	topRow.Size = UDim2.new(1, -(TOPBAR_RIGHT_EDGE + SIDE_MARGIN), 0, rowHeight)
+
+	local header = frame(topRow, "RaceHeader", COLORS.Panel, 0.04)
+	header.Position = UDim2.fromScale(0, 0)
+	header.Size = UDim2.fromScale(0.5, 1)
+	corner(header, 12)
+	stroke(header, COLORS.Dark, 4)
+
+	local flag = checkerFlag(header, "FlagIcon")
+	flag.Size = UDim2.new(0.12, 0, 0.66, 0)
+	flag.Position = UDim2.new(0.03, 0, 0.17, 0)
+
+	local title = label(header, "Title", "RANKED RACE", 40, COLORS.Text, "h1")
+	title.Size = UDim2.new(0.8, 0, 0.8, 0)
+	title.Position = UDim2.new(0.18, 0, 0.1, 0)
 	title.TextScaled = true
+	sizeLimit(title, 18, 40)
+	textStroke(title, COLORS.Dark, 3)
 
-	phaseLabel = label(topBar, "Phase", "STARTING", 16, COLORS.Muted)
-	phaseLabel.Size = UDim2.new(0.17, 0, 1, 0)
-	phaseLabel.Position = UDim2.new(0.24, 0, 0, 0)
-	phaseLabel.TextXAlignment = Enum.TextXAlignment.Center
-	phaseLabel.TextScaled = true
+	local progress = frame(topRow, "ProgressPanel", COLORS.Panel, 0.04)
+	progress.Position = UDim2.fromScale(0.52, 0)
+	progress.Size = UDim2.fromScale(0.23, 1)
+	corner(progress, 12)
+	stroke(progress, COLORS.Dark, 4)
 
-	globalLabel = label(topBar, "GlobalPeak", "PEAK 0 / 25", 17, COLORS.Text)
-	globalLabel.Size = UDim2.new(0.25, 0, 1, 0)
-	globalLabel.Position = UDim2.new(0.43, 0, 0, 0)
+	local progressHeading = label(progress, "Heading", "PROGRESS", 24, COLORS.Gold, "h1")
+	progressHeading.Size = UDim2.new(0.9, 0, 0.36, 0)
+	progressHeading.Position = UDim2.new(0.05, 0, 0.06, 0)
+	progressHeading.TextXAlignment = Enum.TextXAlignment.Center
+	progressHeading.TextScaled = true
+	sizeLimit(progressHeading, 12, 24)
+	textStroke(progressHeading, COLORS.Dark, 2)
+
+	globalLabel = label(progress, "GlobalPeak", "0 / 25", 38, COLORS.Text, "h2")
+	globalLabel.Size = UDim2.new(0.9, 0, 0.52, 0)
+	globalLabel.Position = UDim2.new(0.05, 0, 0.42, 0)
 	globalLabel.TextXAlignment = Enum.TextXAlignment.Center
 	globalLabel.TextScaled = true
+	sizeLimit(globalLabel, 14, 38)
 
-	thresholdLabel = label(topBar, "Threshold", "CRUMBLE BELOW 0", 15, COLORS.Orange)
-	thresholdLabel.Size = UDim2.new(0.3, 0, 1, 0)
-	thresholdLabel.Position = UDim2.new(0.675, 0, 0, 0)
-	thresholdLabel.TextXAlignment = Enum.TextXAlignment.Right
+	local crumble = frame(topRow, "CrumblePanel", COLORS.Red, 0.04)
+	crumble.Position = UDim2.fromScale(0.77, 0)
+	crumble.Size = UDim2.fromScale(0.23, 1)
+	corner(crumble, 12)
+	stroke(crumble, COLORS.Dark, 4)
+
+	local crumbleHeading = label(crumble, "Heading", "CRUMBLE BELOW", 22, COLORS.Text, "h1")
+	crumbleHeading.Size = UDim2.new(0.62, 0, 0.8, 0)
+	crumbleHeading.Position = UDim2.new(0.05, 0, 0.1, 0)
+	crumbleHeading.TextScaled = true
+	sizeLimit(crumbleHeading, 12, 22)
+	textStroke(crumbleHeading, COLORS.Dark, 2)
+
+	thresholdLabel = label(crumble, "Threshold", "0", 46, COLORS.Text, "h2")
+	thresholdLabel.Size = UDim2.new(0.28, 0, 0.9, 0)
+	thresholdLabel.Position = UDim2.new(0.68, 0, 0.05, 0)
+	thresholdLabel.TextXAlignment = Enum.TextXAlignment.Center
 	thresholdLabel.TextScaled = true
+	sizeLimit(thresholdLabel, 18, 46)
+	textStroke(thresholdLabel, COLORS.Dark, 3)
 end
 
-local function makeTrack()
-	trackFrame = frame(root, "Track", COLORS.Panel, 0.06)
-	trackFrame.Size = UDim2.new(0.96, 0, 0.082, 0)
-	trackFrame.Position = UDim2.new(0.02, 0, 0.093, 0)
-	corner(trackFrame, 10)
-	stroke(trackFrame, COLORS.PanelLight, 1)
-
-	for index = 1, 26 do
-		local segment = frame(trackFrame, `Segment_{index - 1}`, COLORS.Green, 0.16)
-		segment.Size = UDim2.new(1 / 26, -3, 1, -10)
-		segment.Position = UDim2.new((index - 1) / 26, 1, 0, 5)
-		segment.BackgroundTransparency = 0.2
-		corner(segment, 4)
-		segments[index] = segment
-	end
-
-	markerLayer = frame(trackFrame, "Markers", COLORS.Panel, 1)
-	markerLayer.Size = UDim2.fromScale(1, 1)
-	markerLayer.BackgroundTransparency = 1
-
-	peakLabel = label(trackFrame, "PeakLabel", "26 logical landing nodes", 12, COLORS.Muted)
-	peakLabel.Size = UDim2.new(1, -12, 0, 16)
-	peakLabel.Position = UDim2.new(0, 6, 1, -17)
-	peakLabel.TextXAlignment = Enum.TextXAlignment.Right
-	peakLabel.TextScaled = true
-end
-
-local function rebuildRacers(players)
-	for _, row in pairs(racerRows) do
-		row:Destroy()
-	end
-	table.clear(racerRows)
-
-	for index, player in ipairs(players) do
-		local row = frame(racerList, `Racer_{player.userId}`, COLORS.PanelLight, 0.2)
-		row.Size = UDim2.new(1, -8, 0, 42)
-		row.LayoutOrder = index
-		corner(row, 8)
-
-		local isLocal = player.userId == localPlayer.UserId
-		local name = label(
-			row,
-			"Name",
-			if isLocal then `{player.name} (YOU)` else player.name,
-			14,
-			if isLocal then COLORS.Gold else COLORS.Text
-		)
-		name.Size = UDim2.new(0.62, -8, 1, 0)
-		name.Position = UDim2.new(0, 8, 0, 0)
-		name.TextTruncate = Enum.TextTruncate.AtEnd
-
-		local status = player.status
-		local statusColor = COLORS.Muted
-		if status == "Finished" then
-			statusColor = COLORS.Gold
-		elseif status == "Racing" then
-			statusColor = COLORS.Green
-		elseif status == "Eliminated" or status == "Disconnected" then
-			statusColor = COLORS.Red
-		end
-
-		local position = label(row, "Position", `{player.position}/25`, 15, statusColor)
-		position.Size = UDim2.new(0.38, -8, 1, 0)
-		position.Position = UDim2.new(0.62, 0, 0, 0)
-		position.TextXAlignment = Enum.TextXAlignment.Right
-		position.TextScaled = true
-
-		local rowStroke = Instance.new("UIStroke")
-		rowStroke.Color = if isLocal then COLORS.Gold else COLORS.Panel
-		rowStroke.Thickness = if isLocal then 1.5 else 0
-		rowStroke.Transparency = 0.2
-		rowStroke.Parent = row
-
-		table.insert(racerRows, row)
-	end
-end
-
-local function makeRacePanel()
-	racerPanel = frame(root, "Racers", COLORS.Panel, 0.06)
-	racerPanel.Size = UDim2.new(0.19, 0, 0.43, 0)
-	racerPanel.Position = UDim2.new(0.79, 0, 0.19, 0)
-	corner(racerPanel, 12)
-	stroke(racerPanel, COLORS.PanelLight, 1)
-
-	local header = label(racerPanel, "Header", "RACERS", 16, COLORS.Gold, "h1")
-	header.Size = UDim2.new(1, -16, 0, 30)
-	header.Position = UDim2.new(0, 8, 0, 4)
-	header.TextScaled = true
-
-	racerList = Instance.new("ScrollingFrame")
-	racerList.Name = "List"
-	racerList.BackgroundTransparency = 1
-	racerList.BorderSizePixel = 0
-	racerList.Size = UDim2.new(1, -8, 1, -38)
-	racerList.Position = UDim2.new(0, 4, 0, 34)
-	racerList.CanvasSize = UDim2.new(0, 0, 0, 0)
-	racerList.AutomaticCanvasSize = Enum.AutomaticSize.Y
-	racerList.ScrollBarThickness = 4
-	racerList.Parent = racerPanel
+local function makeStageStrip()
+	stageStrip = frame(root, "StageStrip", COLORS.Panel, 0.04)
+	stageStrip.Position = UDim2.new(0, SIDE_MARGIN, 0, STAGE_STRIP_Y)
+	stageStrip.Size = UDim2.new(1, -SIDE_MARGIN * 2, 0, STAGE_STRIP_HEIGHT)
+	corner(stageStrip, 14)
+	stroke(stageStrip, COLORS.Dark, 3)
 
 	local layout = Instance.new("UIListLayout")
-	layout.Padding = UDim.new(0, 5)
+	layout.FillDirection = Enum.FillDirection.Horizontal
+	layout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+	layout.VerticalAlignment = Enum.VerticalAlignment.Center
+	layout.Padding = UDim.new(0, 6)
 	layout.SortOrder = Enum.SortOrder.LayoutOrder
-	layout.Parent = racerList
+	layout.Parent = stageStrip
+
+	for index = 1, STAGE_SLOT_COUNT do
+		local cell = frame(stageStrip, `Stage_{index}`, COLORS.Upcoming, 0)
+		cell.Size = UDim2.fromOffset(STAGE_CELL_SIZE, STAGE_CELL_SIZE)
+		cell.LayoutOrder = index
+		cell.Visible = false
+		corner(cell, 8)
+
+		local text = label(cell, "Number", "", 24, COLORS.Text, "h2")
+		text.Size = UDim2.fromScale(1, 1)
+		text.TextXAlignment = Enum.TextXAlignment.Center
+		text.TextScaled = true
+		sizeLimit(text, 12, 24)
+
+		-- Marks the local racer's current stage, as in the mockup.
+		local pointer = part(cell, COLORS.Text, UDim2.new(0.5, 0, 1, 8), UDim2.fromOffset(12, 12), 45, false)
+		pointer.Visible = false
+
+		stageSlots[index] = { cell = cell, text = text, pointer = pointer }
+	end
+
+	noticeLabel = label(root, "Notice", "", 14, COLORS.Muted)
+	noticeLabel.Position = UDim2.new(0, SIDE_MARGIN, 0, STAGE_STRIP_Y + STAGE_STRIP_HEIGHT + 6)
+	noticeLabel.Size = UDim2.new(1, -SIDE_MARGIN * 2, 0, 18)
+	noticeLabel.TextXAlignment = Enum.TextXAlignment.Center
+	noticeLabel.TextScaled = true
+	sizeLimit(noticeLabel, 10, 14)
 end
 
-local function makePowerButton(parent, name, text, color)
-	local button = textButton(parent, name, text, color)
-	button.Size = UDim2.new(1, -12, 0, 49)
-	button.Text = ""
-	button.TextSize = 14
+local function makeEffects()
+	local panel = frame(root, "Effects", COLORS.Panel, 0.04)
+	canvasRect(panel, 44, 203, 124, 158)
+	corner(panel, 14)
+	stroke(panel, COLORS.Dark, 3)
 
-	local title = label(button, "Title", text, 15, COLORS.Text)
-	title.Size = UDim2.new(0.68, 0, 1, 0)
-	title.Position = UDim2.new(0, 10, 0, 0)
-	title.TextScaled = true
+	for index, row in ipairs(EFFECT_ROWS) do
+		local item = frame(panel, `Effect_{row.kind}`, COLORS.PanelLight, 0)
+		item.Size = UDim2.new(0.86, 0, 0.26, 0)
+		item.Position = UDim2.new(0.07, 0, 0.06 + (index - 1) * 0.31, 0)
+		corner(item, 10)
 
-	local count = label(button, "Count", "0", 16, COLORS.Gold)
-	count.Size = UDim2.new(0.28, 0, 1, 0)
-	count.Position = UDim2.new(0.7, 0, 0, 0)
-	count.TextXAlignment = Enum.TextXAlignment.Right
+		local icon = frame(item, "Icon", row.color, 0)
+		icon.AnchorPoint = Vector2.new(0, 0.5)
+		icon.Position = UDim2.new(0, 8, 0.5, 0)
+		icon.Size = UDim2.fromOffset(26, 26)
+		corner(icon, 13)
+
+		local value = label(item, "Value", "0", 22, COLORS.Text, "h2")
+		value.Size = UDim2.new(0.6, -8, 1, 0)
+		value.Position = UDim2.new(0.4, 0, 0, 0)
+		value.TextXAlignment = Enum.TextXAlignment.Right
+		value.TextScaled = true
+		sizeLimit(value, 12, 22)
+		effectValues[row.kind] = value
+	end
+end
+
+local function updateEffects(modifiers)
+	local totals = {}
+	for _, modifier in ipairs(modifiers) do
+		totals[modifier.kind] = (totals[modifier.kind] or 0) + (modifier.modifier or 0)
+	end
+	for _, row in ipairs(EFFECT_ROWS) do
+		effectValues[row.kind].Text = formatModifier(totals[row.kind] or 0)
+	end
+end
+
+local function drawArrowIcon(tile)
+	part(tile, COLORS.Text, UDim2.fromScale(0.5, 0.42), UDim2.fromScale(0.3, 0.3), 45, false)
+	part(tile, COLORS.Text, UDim2.fromScale(0.5, 0.74), UDim2.fromScale(0.16, 0.3), 0, false)
+end
+
+local function drawTargetIcon(tile)
+	ring(tile, COLORS.Text, UDim2.fromScale(0.5, 0.5), UDim2.fromScale(0.56, 0.56), 5)
+	part(tile, COLORS.Text, UDim2.fromScale(0.5, 0.5), UDim2.fromScale(0.14, 0.14), 0, true)
+end
+
+local function drawPeopleIcon(tile)
+	for _, x in ipairs({ 0.36, 0.64 }) do
+		part(tile, COLORS.Text, UDim2.fromScale(x, 0.38), UDim2.fromScale(0.2, 0.2), 0, true)
+		part(tile, COLORS.Text, UDim2.fromScale(x, 0.7), UDim2.fromScale(0.3, 0.26), 0, true)
+	end
+end
+
+local function makePowerCard(parent, name, title, color, value, valueColor, drawIcon, order)
+	local card = textButton(parent, name, "", COLORS.PanelLight)
+	card.Size = UDim2.new(0.3, 0, 1, 0)
+	card.LayoutOrder = order
+	card.Text = ""
+
+	local tile = frame(card, "Tile", color, 0)
+	tile.Size = UDim2.new(0.8, 0, 0.56, 0)
+	tile.Position = UDim2.new(0.1, 0, 0.05, 0)
+	corner(tile, 12)
+	drawIcon(tile)
+
+	local badge = frame(tile, "CountBadge", COLORS.Dark, 0.1)
+	badge.Size = UDim2.new(0.56, 0, 0.22, 0)
+	badge.Position = UDim2.new(0.44, 0, 0.78, 0)
+	corner(badge, 8)
+
+	local count = label(badge, "Count", "0", 14, COLORS.Text, "h2")
+	count.Size = UDim2.fromScale(1, 1)
+	count.TextXAlignment = Enum.TextXAlignment.Center
 	count.TextScaled = true
+	sizeLimit(count, 10, 14)
 
-	return button, title, count
+	local titleLabel = label(card, "Title", title, 16, COLORS.Text, "h1")
+	titleLabel.Size = UDim2.new(0.94, 0, 0.2, 0)
+	titleLabel.Position = UDim2.new(0.03, 0, 0.62, 0)
+	titleLabel.TextXAlignment = Enum.TextXAlignment.Center
+	titleLabel.TextWrapped = true
+	titleLabel.TextScaled = true
+	sizeLimit(titleLabel, 10, 16)
+
+	local valueLabel = label(card, "Value", value, 24, valueColor, "h2")
+	valueLabel.Size = UDim2.new(1, 0, 0.14, 0)
+	valueLabel.Position = UDim2.new(0, 0, 0.84, 0)
+	valueLabel.TextXAlignment = Enum.TextXAlignment.Center
+	valueLabel.TextScaled = true
+	sizeLimit(valueLabel, 12, 24)
+
+	return card, count
 end
 
 local function makePowerups()
-	powerPanel = frame(root, "Powerups", COLORS.Panel, 0.06)
-	powerPanel.Size = UDim2.new(0.19, 0, 0.32, 0)
-	powerPanel.Position = UDim2.new(0.02, 0, 0.19, 0)
-	corner(powerPanel, 12)
-	stroke(powerPanel, COLORS.PanelLight, 1)
+	powerPanel = frame(root, "Powerups", COLORS.Panel, 0.04)
+	canvasRect(powerPanel, 1230, 668, 422, 266)
+	corner(powerPanel, 16)
+	stroke(powerPanel, COLORS.Dark, 4)
 
-	local header = label(powerPanel, "Header", "POWER-UPS", 16, COLORS.Gold, "h1")
-	header.Size = UDim2.new(1, -16, 0, 28)
-	header.Position = UDim2.new(0, 8, 0, 3)
-	header.TextScaled = true
+	tab(powerPanel, "Header", "POWER-UPS", 0.62, COLORS.Gold)
 
-	selfButton, _, selfCount = makePowerButton(powerPanel, "SelfBuff", "SELF BUFF  +1", COLORS.Green)
-	selfButton.Position = UDim2.new(0, 6, 0, 32)
+	local cards = frame(powerPanel, "Cards", COLORS.Panel, 1)
+	cards.Position = UDim2.new(0.03, 0, 0.24, 0)
+	cards.Size = UDim2.new(0.94, 0, 0.6, 0)
 
-	targetButton, _, targetCount = makePowerButton(powerPanel, "TargetedDebuff", "TARGET  -1", COLORS.Orange)
-	targetButton.Position = UDim2.new(0, 6, 0, 84)
+	local layout = Instance.new("UIListLayout")
+	layout.FillDirection = Enum.FillDirection.Horizontal
+	layout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+	layout.VerticalAlignment = Enum.VerticalAlignment.Center
+	layout.Padding = UDim.new(0.03, 0)
+	layout.SortOrder = Enum.SortOrder.LayoutOrder
+	layout.Parent = cards
 
-	globalButton, _, globalCount = makePowerButton(powerPanel, "GlobalDebuff", "GLOBAL  -1", COLORS.Red)
-	globalButton.Position = UDim2.new(0, 6, 0, 136)
+	selfButton, selfCount = makePowerCard(cards, "SelfBuff", "SELF BUFF", COLORS.Green, "+1", COLORS.Green, drawArrowIcon, 1)
+	targetButton, targetCount = makePowerCard(cards, "TargetedDebuff", "TARGETED DEBUFF", COLORS.Orange, "-1", COLORS.Red, drawTargetIcon, 2)
+	globalButton, globalCount = makePowerCard(cards, "GlobalDebuff", "GLOBAL DEBUFF", COLORS.Purple, "-1", COLORS.Purple, drawPeopleIcon, 3)
 
-	globalCooldownLabel = label(powerPanel, "Cooldown", "Global shared: 3 / 3", 12, COLORS.Muted)
-	globalCooldownLabel.Size = UDim2.new(1, -16, 0, 20)
-	globalCooldownLabel.Position = UDim2.new(0, 8, 1, -22)
+	globalCooldownLabel = label(powerPanel, "Cooldown", "Global shared: 3 / 3", 14, COLORS.Muted)
+	globalCooldownLabel.Size = UDim2.new(0.94, 0, 0.08, 0)
+	globalCooldownLabel.Position = UDim2.new(0.03, 0, 0.88, 0)
 	globalCooldownLabel.TextXAlignment = Enum.TextXAlignment.Center
 	globalCooldownLabel.TextScaled = true
+	sizeLimit(globalCooldownLabel, 10, 14)
 end
 
 local function closeTargetPanel()
@@ -388,9 +655,9 @@ local function rebuildTargets(targets)
 		row.LayoutOrder = index
 		row.Text = ""
 
-		local name = label(row, "Name", target.name, 14, COLORS.Text)
+		local name = label(row, "Name", target.name, 15, COLORS.Text)
 		name.Size = UDim2.new(0.7, -8, 1, 0)
-		name.Position = UDim2.new(0, 8, 0, 0)
+		name.Position = UDim2.new(0, 10, 0, 0)
 		name.TextTruncate = Enum.TextTruncate.AtEnd
 
 		local pos = label(row, "Pos", `{target.position}/25`, 14, COLORS.Muted)
@@ -409,29 +676,26 @@ end
 
 local function makeTargetPanel()
 	targetPanel = frame(root, "TargetPanel", COLORS.Panel, 0.03)
-	targetPanel.Size = UDim2.new(0.22, 0, 0.42, 0)
-	targetPanel.Position = UDim2.new(0.61, 0, 0.24, 0)
+	canvasRect(targetPanel, 1000, 300, 300, 320)
+	corner(targetPanel, 16)
+	stroke(targetPanel, COLORS.Orange, 2)
 	targetPanel.Visible = false
-	corner(targetPanel, 12)
-	stroke(targetPanel, COLORS.Orange, 1.5)
 
-	local header = label(targetPanel, "Header", "CHOOSE TARGET", 15, COLORS.Orange, "h1")
-	header.Size = UDim2.new(1, -16, 0, 28)
-	header.Position = UDim2.new(0, 8, 0, 4)
-	header.TextScaled = true
+	tab(targetPanel, "Header", "CHOOSE TARGET", 0.7, COLORS.Orange)
 
-	targetHint = label(targetPanel, "Hint", "Pick one opponent", 12, COLORS.Muted)
-	targetHint.Size = UDim2.new(1, -16, 0, 20)
-	targetHint.Position = UDim2.new(0, 8, 0, 30)
+	targetHint = label(targetPanel, "Hint", "Pick one opponent", 14, COLORS.Muted)
+	targetHint.Size = UDim2.new(0.92, 0, 0, 20)
+	targetHint.Position = UDim2.new(0.04, 0, 0, 52)
 	targetHint.TextXAlignment = Enum.TextXAlignment.Center
 	targetHint.TextScaled = true
+	sizeLimit(targetHint, 10, 14)
 
 	targetList = Instance.new("ScrollingFrame")
 	targetList.Name = "List"
 	targetList.BackgroundTransparency = 1
 	targetList.BorderSizePixel = 0
-	targetList.Size = UDim2.new(1, -8, 1, -58)
-	targetList.Position = UDim2.new(0, 4, 0, 54)
+	targetList.Size = UDim2.new(0.92, 0, 1, -88)
+	targetList.Position = UDim2.new(0.04, 0, 0, 80)
 	targetList.CanvasSize = UDim2.new(0, 0, 0, 0)
 	targetList.AutomaticCanvasSize = Enum.AutomaticSize.Y
 	targetList.ScrollBarThickness = 4
@@ -443,54 +707,103 @@ local function makeTargetPanel()
 	layout.Parent = targetList
 end
 
+local function makeTimer()
+	timerPanel = frame(root, "Timer", COLORS.Panel, 0.04)
+	canvasRect(timerPanel, 18, 388, 190, 222)
+	corner(timerPanel, 18)
+	stroke(timerPanel, COLORS.Dark, 4)
+	timerPanel.Visible = false
+	timerPanel.ZIndex = 1
+
+	ring(timerPanel, COLORS.Blue, UDim2.new(0.5, 0, 0.32, 0), UDim2.fromOffset(72, 72), 6)
+	part(timerPanel, COLORS.Blue, UDim2.new(0.5, 0, 0.1, 0), UDim2.fromOffset(18, 10), 0, false)
+
+	timerLabel = label(timerPanel, "Timer", "7.0s", 40, COLORS.Gold, "h2")
+	timerLabel.Size = UDim2.new(0.9, 0, 0.24, 0)
+	timerLabel.Position = UDim2.new(0.05, 0, 0.5, 0)
+	timerLabel.TextXAlignment = Enum.TextXAlignment.Center
+	timerLabel.TextScaled = true
+	sizeLimit(timerLabel, 18, 40)
+
+	local track = frame(timerPanel, "TimerBack", COLORS.PanelLight, 0)
+	track.Size = UDim2.new(0.8, 0, 0, 10)
+	track.Position = UDim2.new(0.1, 0, 0.82, 0)
+	corner(track, 5)
+
+	timerFill = frame(track, "Fill", COLORS.Gold, 0)
+	timerFill.Size = UDim2.fromScale(1, 1)
+	corner(timerFill, 5)
+end
+
+local function setQuestionVisible(visible)
+	questionPanel.Visible = visible
+	timerPanel.Visible = visible
+end
+
 local function paintAnswers(enabled)
 	answerEnabled = enabled
+	local fade = if enabled then 0 else 0.4
 	for _, button in ipairs({ trueButton, falseButton }) do
 		button.BackgroundTransparency = if enabled then 0.05 else 0.55
-		button.TextTransparency = if enabled then 0 else 0.4
+		button.TextTransparency = fade
 		button.AutoButtonColor = enabled
+	end
+	for _, bar in ipairs(answerIconBars) do
+		bar.BackgroundTransparency = if enabled then 0 else 0.55
+	end
+	-- UIStroke on text does not follow TextTransparency, so fade it in step.
+	if trueButtonStroke then
+		trueButtonStroke.Transparency = fade
+	end
+	if falseButtonStroke then
+		falseButtonStroke.Transparency = fade
+	end
+end
+
+local function drawAnswerIcon(parent, isCheck)
+	local bars
+	if isCheck then
+		bars = {
+			part(parent, COLORS.Text, UDim2.fromScale(0.28, 0.68), UDim2.fromScale(0.36, 0.18), 45, false),
+			part(parent, COLORS.Text, UDim2.fromScale(0.62, 0.52), UDim2.fromScale(0.72, 0.18), -51, false),
+		}
+	else
+		bars = {
+			part(parent, COLORS.Text, UDim2.fromScale(0.5, 0.5), UDim2.fromScale(0.85, 0.18), 45, false),
+			part(parent, COLORS.Text, UDim2.fromScale(0.5, 0.5), UDim2.fromScale(0.85, 0.18), -45, false),
+		}
+	end
+	for _, bar in ipairs(bars) do
+		table.insert(answerIconBars, bar)
 	end
 end
 
 local function makeQuestionPanel()
 	questionPanel = frame(root, "Question", COLORS.Panel, 0.03)
-	questionPanel.Size = UDim2.new(0.68, 0, 0.33, 0)
-	questionPanel.Position = UDim2.new(0.16, 0, 0.65, 0)
+	canvasRect(questionPanel, 188, 354, 641, 280)
+	questionPanel.ZIndex = 2
+	corner(questionPanel, 18)
+	stroke(questionPanel, COLORS.Dark, 4)
 	questionPanel.Visible = false
-	corner(questionPanel, 14)
-	stroke(questionPanel, COLORS.Gold, 1.2)
-	
-	positionPanel = frame(questionPanel, "PositionPanel", COLORS.Gold, 0.03)
-	positionPanel.Size = UDim2.new(0.25, 0, 0.1, 0)
-	positionPanel.Position = UDim2.new(0.375, 0, 0, -10)
-	corner(positionPanel, 14)
-	padding(positionPanel, 2)
 
-	categoryLabel = label(questionPanel, "Category", "CATEGORY", 14, COLORS.Gold)
-	categoryLabel.Size = UDim2.new(0.36, -12, 0, 20)
-	categoryLabel.Position = UDim2.new(0, 12, 0, 8)
+	local _, headerTitle = tab(questionPanel, "Header", "QUESTION 0 / 25", 0.44, COLORS.Gold)
+	positionLabel = headerTitle
+
+	categoryLabel = label(questionPanel, "Category", "CATEGORY", 14, COLORS.Muted)
+	categoryLabel.Size = UDim2.new(0.9, 0, 0, 20)
+	categoryLabel.Position = UDim2.new(0.05, 0, 0.18, 0)
+	categoryLabel.TextXAlignment = Enum.TextXAlignment.Center
 	categoryLabel.TextScaled = true
+	sizeLimit(categoryLabel, 10, 14)
 
-	positionLabel = label(positionPanel, "Position", "PLATFORM 0 / 25", 13, COLORS.Dark, "h1")
-	positionLabel.Size = UDim2.new(1, 0, 0, 20)
-	positionLabel.Position = UDim2.new(0, 0, 0, 0)
-	positionLabel.TextXAlignment = Enum.TextXAlignment.Center
-	positionLabel.TextScaled = true
-
-	timerLabel = label(questionPanel, "Timer", "7.0", 22, COLORS.Gold, "h1")
-	timerLabel.Size = UDim2.new(0.2, -12, 0, 24)
-	timerLabel.Position = UDim2.new(0.8, 0, 0, 4)
-	timerLabel.TextXAlignment = Enum.TextXAlignment.Right
-	timerLabel.TextScaled = true
-
-	local timerBack = frame(questionPanel, "TimerBack", COLORS.PanelLight, 0.05)
-	timerBack.Size = UDim2.new(1, -24, 0, 5)
-	timerBack.Position = UDim2.new(0, 12, 0, 31)
-	corner(timerBack, 4)
-
-	timerFill = frame(timerBack, "Fill", COLORS.Gold, 0)
-	timerFill.Size = UDim2.fromScale(1, 1)
-	corner(timerFill, 4)
+	statementLabel = label(questionPanel, "Statement", "", 32, COLORS.Text, "h2")
+	statementLabel.Size = UDim2.new(0.9, 0, 0.3, 0)
+	statementLabel.Position = UDim2.new(0.05, 0, 0.26, 0)
+	statementLabel.TextXAlignment = Enum.TextXAlignment.Center
+	statementLabel.TextYAlignment = Enum.TextYAlignment.Center
+	statementLabel.TextWrapped = true
+	statementLabel.TextScaled = true
+	sizeLimit(statementLabel, 14, 32)
 
 	escapeLabel = label(
 		questionPanel,
@@ -499,32 +812,38 @@ local function makeQuestionPanel()
 		13,
 		COLORS.Orange
 	)
-	escapeLabel.Size = UDim2.new(1, -24, 0, 18)
-	escapeLabel.Position = UDim2.new(0, 12, 0, 40)
+	escapeLabel.Size = UDim2.new(0.9, 0, 0, 20)
+	escapeLabel.Position = UDim2.new(0.05, 0, 0.58, 0)
 	escapeLabel.TextXAlignment = Enum.TextXAlignment.Center
 	escapeLabel.TextScaled = true
+	sizeLimit(escapeLabel, 10, 13)
 	escapeLabel.Visible = false
 
-	statementLabel = label(questionPanel, "Statement", "", 24, COLORS.Text)
-	statementLabel.Size = UDim2.new(1, -32, 0.48, 0)
-	statementLabel.Position = UDim2.new(0, 16, 0.24, 0)
-	statementLabel.TextXAlignment = Enum.TextXAlignment.Center
-	statementLabel.TextYAlignment = Enum.TextYAlignment.Center
-	statementLabel.TextWrapped = true
-	statementLabel.TextScaled = true
+	local answerRow = frame(questionPanel, "Answers", COLORS.Panel, 1)
+	answerRow.Size = UDim2.new(0.9, 0, 0.28, 0)
+	answerRow.Position = UDim2.new(0.05, 0, 0.66, 0)
 
-	answerRow = frame(questionPanel, "Answers", COLORS.Panel, 1)
-	answerRow.BackgroundTransparency = 1
-	answerRow.Size = UDim2.new(1, -24, 0.24, 0)
-	answerRow.Position = UDim2.new(0, 12, 0.73, 0)
-
-	trueButton = textButton(answerRow, "True", "TRUE", COLORS.Green)
-	trueButton.Size = UDim2.new(0.49, 0, 1, 0)
+	trueButton = textButton(answerRow, "True", tracked("TRUE"), COLORS.Green, "h1")
+	trueButton.Size = UDim2.new(0.48, 0, 1, 0)
 	trueButton.Position = UDim2.new(0, 0, 0, 0)
+	sizeLimit(trueButton, 18, 40)
+	trueButtonStroke = textStroke(trueButton, COLORS.Dark, 3)
+	local trueIcon = frame(trueButton, "Icon", COLORS.Text, 1)
+	trueIcon.AnchorPoint = Vector2.new(0, 0.5)
+	trueIcon.Position = UDim2.new(0, 18, 0.5, 0)
+	trueIcon.Size = UDim2.fromOffset(40, 40)
+	drawAnswerIcon(trueIcon, true)
 
-	falseButton = textButton(answerRow, "False", "FALSE", COLORS.Red)
-	falseButton.Size = UDim2.new(0.49, 0, 1, 0)
-	falseButton.Position = UDim2.new(0.51, 0, 0, 0)
+	falseButton = textButton(answerRow, "False", tracked("FALSE"), COLORS.Red, "h1")
+	falseButton.Size = UDim2.new(0.48, 0, 1, 0)
+	falseButton.Position = UDim2.new(0.52, 0, 0, 0)
+	sizeLimit(falseButton, 18, 40)
+	falseButtonStroke = textStroke(falseButton, COLORS.Dark, 3)
+	local falseIcon = frame(falseButton, "Icon", COLORS.Text, 1)
+	falseIcon.AnchorPoint = Vector2.new(0, 0.5)
+	falseIcon.Position = UDim2.new(0, 18, 0.5, 0)
+	falseIcon.Size = UDim2.fromOffset(40, 40)
+	drawAnswerIcon(falseIcon, false)
 
 	trueButton.Activated:Connect(function()
 		if answerEnabled and not submitted then
@@ -547,17 +866,176 @@ local function makeQuestionPanel()
 	end)
 end
 
+local function makeBoard()
+	racerPanel = frame(root, "Leaderboard", COLORS.Panel, 0.04)
+	canvasRect(racerPanel, 1333, 321, 324, 320)
+	corner(racerPanel, 16)
+	stroke(racerPanel, COLORS.Dark, 4)
+
+	local trophy = frame(racerPanel, "Trophy", COLORS.Panel, 1)
+	trophy.Size = UDim2.fromOffset(34, 34)
+	trophy.Position = UDim2.fromOffset(12, 12)
+	part(trophy, COLORS.Gold, UDim2.fromScale(0.5, 0.34), UDim2.fromScale(0.7, 0.5), 0, false)
+	part(trophy, COLORS.Gold, UDim2.fromScale(0.5, 0.76), UDim2.fromScale(0.2, 0.22), 0, false)
+	part(trophy, COLORS.Gold, UDim2.fromScale(0.5, 0.95), UDim2.fromScale(0.6, 0.1), 0, false)
+
+	local header = label(racerPanel, "Header", "RACE LEADERBOARD", 26, COLORS.Text, "h1")
+	header.Size = UDim2.new(1, -60, 0, 34)
+	header.Position = UDim2.new(0, 54, 0, 12)
+	header.TextScaled = true
+	sizeLimit(header, 14, 26)
+
+	boardTabWins = textButton(racerPanel, "TabWins", "Most Wins", COLORS.Gold, "h2")
+	boardTabWins.Size = UDim2.new(0.46, 0, 0, 34)
+	boardTabWins.Position = UDim2.new(0.03, 0, 0.15, 0)
+
+	boardTabAnswers = textButton(racerPanel, "TabAnswers", "Most Answers", COLORS.PanelLight, "h2")
+	boardTabAnswers.Size = UDim2.new(0.46, 0, 0, 34)
+	boardTabAnswers.Position = UDim2.new(0.51, 0, 0.15, 0)
+
+	boardTabWins.Activated:Connect(function()
+		boardMode = "Wins"
+		renderBoard()
+	end)
+
+	boardTabAnswers.Activated:Connect(function()
+		if boardData.kind == "results" then
+			boardMode = "Answers"
+			renderBoard()
+		end
+	end)
+
+	racerList = Instance.new("ScrollingFrame")
+	racerList.Name = "List"
+	racerList.BackgroundTransparency = 1
+	racerList.BorderSizePixel = 0
+	racerList.Position = UDim2.new(0.03, 0, 0.3, 0)
+	racerList.Size = UDim2.new(0.94, 0, 0.68, 0)
+	racerList.CanvasSize = UDim2.new(0, 0, 0, 0)
+	racerList.AutomaticCanvasSize = Enum.AutomaticSize.Y
+	racerList.ScrollBarThickness = 4
+	racerList.Parent = racerPanel
+
+	local layout = Instance.new("UIListLayout")
+	layout.Padding = UDim.new(0, 5)
+	layout.SortOrder = Enum.SortOrder.LayoutOrder
+	layout.Parent = racerList
+end
+
+local function updateBoardTabs()
+	local winsActive = boardMode == "Wins"
+	boardTabWins.BackgroundColor3 = if winsActive then COLORS.Gold else COLORS.PanelLight
+	boardTabWins.TextColor3 = if winsActive then COLORS.Dark else COLORS.Muted
+
+	local answersActive = boardMode == "Answers"
+	boardTabAnswers.BackgroundColor3 = if answersActive then COLORS.Gold else COLORS.PanelLight
+	boardTabAnswers.TextColor3 = if answersActive then COLORS.Dark else COLORS.Muted
+	boardTabAnswers.TextTransparency = if boardData.kind == "results" then 0 else 0.5
+end
+
+local function boardEntries()
+	local entries = {}
+	local items = table.clone(boardData.items)
+
+	if boardData.kind == "results" then
+		if boardMode == "Answers" then
+			table.sort(items, function(a, b)
+				return (a.correctAnswers or 0) > (b.correctAnswers or 0)
+			end)
+		end
+		for index, entry in ipairs(items) do
+			table.insert(entries, {
+				rank = index,
+				name = entry.name or "Unknown",
+				value = if boardMode == "Answers" then entry.correctAnswers or 0 else entry.position or 0,
+				isLocal = entry.userId == localPlayer.UserId,
+				dim = entry.status == "Eliminated",
+			})
+		end
+	else
+		table.sort(items, function(a, b)
+			return (a.position or 0) > (b.position or 0)
+		end)
+		for index, player in ipairs(items) do
+			table.insert(entries, {
+				rank = index,
+				name = player.name or "?",
+				value = player.position or 0,
+				isLocal = player.userId == localPlayer.UserId,
+				dim = player.status == "Eliminated" or player.status == "Disconnected",
+			})
+		end
+	end
+
+	return entries
+end
+
+local function makeResults()
+	resultsPanel = frame(root, "Results", COLORS.Panel, 1)
+	canvasRect(resultsPanel, 875, 230, 437, 460)
+	resultsPanel.Visible = false
+
+	-- Placeholder character until final art exists; built from frames, no asset ID.
+	part(resultsPanel, COLORS.Gold, UDim2.new(0.5, 0, 0, 70), UDim2.fromOffset(80, 80), 0, true)
+	part(resultsPanel, COLORS.Blue, UDim2.new(0.5, 0, 0, 165), UDim2.fromOffset(110, 90), 0, false)
+	part(resultsPanel, COLORS.Gold, UDim2.new(0.5, -70, 0, 150), UDim2.fromOffset(26, 80), -30, false)
+	part(resultsPanel, COLORS.Gold, UDim2.new(0.5, 70, 0, 150), UDim2.fromOffset(26, 80), 30, false)
+
+	resultsBanner = frame(resultsPanel, "Banner", COLORS.Gold, 0)
+	resultsBanner.AnchorPoint = Vector2.new(0.5, 0.5)
+	resultsBanner.Position = UDim2.new(0.5, 0, 0, 250)
+	resultsBanner.Size = UDim2.new(0.96, 0, 0, 100)
+	resultsBanner.Rotation = -4
+	corner(resultsBanner, 14)
+	stroke(resultsBanner, COLORS.Dark, 4)
+
+	resultsTitle = label(resultsBanner, "Title", "RACE FINISHED!", 48, COLORS.Text, "h1")
+	resultsTitle.Size = UDim2.new(0.94, 0, 0.7, 0)
+	resultsTitle.Position = UDim2.new(0.03, 0, 0.12, 0)
+	resultsTitle.TextXAlignment = Enum.TextXAlignment.Center
+	resultsTitle.TextScaled = true
+	sizeLimit(resultsTitle, 20, 48)
+	textStroke(resultsTitle, COLORS.Dark, 4)
+
+	local pill = frame(resultsPanel, "WinnerPill", COLORS.Panel, 0.03)
+	pill.AnchorPoint = Vector2.new(0.5, 0.5)
+	pill.Position = UDim2.new(0.5, 0, 0, 330)
+	pill.Size = UDim2.new(0.84, 0, 0, 48)
+	corner(pill, 12)
+	stroke(pill, COLORS.Dark, 3)
+
+	part(pill, COLORS.Gold, UDim2.new(0, 28, 0.66, 0), UDim2.fromOffset(34, 10), 0, false)
+	part(pill, COLORS.Gold, UDim2.new(0, 18, 0.4, 0), UDim2.fromOffset(9, 9), 45, false)
+	part(pill, COLORS.Gold, UDim2.new(0, 28, 0.36, 0), UDim2.fromOffset(9, 9), 45, false)
+	part(pill, COLORS.Gold, UDim2.new(0, 38, 0.4, 0), UDim2.fromOffset(9, 9), 45, false)
+
+	resultsWinner = label(pill, "Winner", "", 18, COLORS.Text, "default")
+	resultsWinner.Size = UDim2.new(1, -64, 1, 0)
+	resultsWinner.Position = UDim2.new(0, 56, 0, 0)
+	resultsWinner.TextScaled = true
+	sizeLimit(resultsWinner, 10, 18)
+
+	resultsCountdown = label(resultsPanel, "Countdown", "Returning in 6", 14, COLORS.Muted)
+	resultsCountdown.Size = UDim2.new(1, 0, 0, 20)
+	resultsCountdown.Position = UDim2.new(0, 0, 1, -24)
+	resultsCountdown.TextXAlignment = Enum.TextXAlignment.Center
+	resultsCountdown.TextScaled = true
+	sizeLimit(resultsCountdown, 10, 14)
+end
+
 local function makeOverlays()
 	startOverlay = frame(root, "StartOverlay", COLORS.Dark, 0.08)
 	startOverlay.Size = UDim2.fromScale(1, 1)
 	startOverlay.Position = UDim2.fromScale(0, 0)
 	startOverlay.Visible = true
 
-	local startTitle = label(startOverlay, "StartTitle", "RANKED RACE", 52, COLORS.Gold)
+	local startTitle = label(startOverlay, "StartTitle", "RANKED RACE", 60, COLORS.Gold, "h1")
 	startTitle.Size = UDim2.new(1, 0, 0.16, 0)
 	startTitle.Position = UDim2.new(0, 0, 0.36, 0)
 	startTitle.TextXAlignment = Enum.TextXAlignment.Center
 	startTitle.TextScaled = true
+	sizeLimit(startTitle, 24, 60)
+	textStroke(startTitle, COLORS.Dark, 4)
 
 	local startSub = label(
 		startOverlay,
@@ -570,85 +1048,47 @@ local function makeOverlays()
 	startSub.Position = UDim2.new(0, 0, 0.52, 0)
 	startSub.TextXAlignment = Enum.TextXAlignment.Center
 	startSub.TextScaled = true
+	sizeLimit(startSub, 12, 18)
 
 	feedbackPanel = frame(root, "Feedback", COLORS.Panel, 0.03)
-	feedbackPanel.Size = UDim2.new(0.36, 0, 0.15, 0)
-	feedbackPanel.Position = UDim2.new(0.32, 0, 0.43, 0)
+	canvasRect(feedbackPanel, 535, 405, 600, 130)
+	corner(feedbackPanel, 16)
+	stroke(feedbackPanel, COLORS.Gold, 2)
 	feedbackPanel.Visible = false
-	corner(feedbackPanel, 12)
-	stroke(feedbackPanel, COLORS.Gold, 1)
 
-	feedbackTitle = label(feedbackPanel, "Title", "", 26, COLORS.Text)
-	feedbackTitle.Size = UDim2.new(1, -20, 0.58, 0)
-	feedbackTitle.Position = UDim2.new(0, 10, 0, 4)
+	feedbackTitle = label(feedbackPanel, "Title", "", 34, COLORS.Text, "h1")
+	feedbackTitle.Size = UDim2.new(1, -20, 0.6, 0)
+	feedbackTitle.Position = UDim2.new(0, 10, 0, 6)
 	feedbackTitle.TextXAlignment = Enum.TextXAlignment.Center
 	feedbackTitle.TextScaled = true
+	sizeLimit(feedbackTitle, 20, 34)
 
-	feedbackSub = label(feedbackPanel, "Sub", "", 13, COLORS.Muted)
-	feedbackSub.Size = UDim2.new(1, -20, 0.36, 0)
-	feedbackSub.Position = UDim2.new(0, 10, 0.6, 0)
+	feedbackSub = label(feedbackPanel, "Sub", "", 16, COLORS.Muted)
+	feedbackSub.Size = UDim2.new(1, -20, 0.3, 0)
+	feedbackSub.Position = UDim2.new(0, 10, 0.66, 0)
 	feedbackSub.TextXAlignment = Enum.TextXAlignment.Center
 	feedbackSub.TextScaled = true
+	sizeLimit(feedbackSub, 10, 16)
 
 	eliminatedOverlay = frame(root, "Eliminated", COLORS.Dark, 0.06)
 	eliminatedOverlay.Size = UDim2.fromScale(1, 1)
 	eliminatedOverlay.Position = UDim2.fromScale(0, 0)
 	eliminatedOverlay.Visible = false
 
-	local eliminatedTitle = label(eliminatedOverlay, "Title", "ELIMINATED", 58, COLORS.Red)
+	local eliminatedTitle = label(eliminatedOverlay, "Title", "ELIMINATED", 58, COLORS.Red, "h1")
 	eliminatedTitle.Size = UDim2.new(1, 0, 0.16, 0)
 	eliminatedTitle.Position = UDim2.new(0, 0, 0.38, 0)
 	eliminatedTitle.TextXAlignment = Enum.TextXAlignment.Center
 	eliminatedTitle.TextScaled = true
+	sizeLimit(eliminatedTitle, 24, 58)
+	textStroke(eliminatedTitle, COLORS.Dark, 4)
 
 	eliminatedReason = label(eliminatedOverlay, "Reason", "Returning to lobby...", 18, COLORS.Muted)
 	eliminatedReason.Size = UDim2.new(1, 0, 0.08, 0)
 	eliminatedReason.Position = UDim2.new(0, 0, 0.54, 0)
 	eliminatedReason.TextXAlignment = Enum.TextXAlignment.Center
 	eliminatedReason.TextScaled = true
-end
-
-local function makeResults()
-	resultsPanel = frame(root, "Results", COLORS.Panel, 0.03)
-	resultsPanel.Size = UDim2.new(0.52, 0, 0.68, 0)
-	resultsPanel.Position = UDim2.new(0.24, 0, 0.16, 0)
-	resultsPanel.Visible = false
-	corner(resultsPanel, 16)
-	stroke(resultsPanel, COLORS.Gold, 1.5)
-
-	resultsTitle = label(resultsPanel, "Title", "RACE RESULTS", 30, COLORS.Gold)
-	resultsTitle.Size = UDim2.new(1, -24, 0, 38)
-	resultsTitle.Position = UDim2.new(0, 12, 0, 8)
-	resultsTitle.TextXAlignment = Enum.TextXAlignment.Center
-	resultsTitle.TextScaled = true
-
-	resultsWinner = label(resultsPanel, "Winner", "", 18, COLORS.Text)
-	resultsWinner.Size = UDim2.new(1, -24, 0, 32)
-	resultsWinner.Position = UDim2.new(0, 12, 0, 44)
-	resultsWinner.TextXAlignment = Enum.TextXAlignment.Center
-	resultsWinner.TextScaled = true
-
-	resultsList = Instance.new("ScrollingFrame")
-	resultsList.Name = "List"
-	resultsList.BackgroundTransparency = 1
-	resultsList.BorderSizePixel = 0
-	resultsList.Position = UDim2.new(0, 12, 0, 82)
-	resultsList.Size = UDim2.new(1, -24, 1, -126)
-	resultsList.CanvasSize = UDim2.new(0, 0, 0, 0)
-	resultsList.AutomaticCanvasSize = Enum.AutomaticSize.Y
-	resultsList.ScrollBarThickness = 5
-	resultsList.Parent = resultsPanel
-
-	local layout = Instance.new("UIListLayout")
-	layout.Padding = UDim.new(0, 6)
-	layout.SortOrder = Enum.SortOrder.LayoutOrder
-	layout.Parent = resultsList
-
-	resultsCountdown = label(resultsPanel, "Countdown", "Returning in 6", 13, COLORS.Muted)
-	resultsCountdown.Size = UDim2.new(1, -24, 0, 22)
-	resultsCountdown.Position = UDim2.new(0, 12, 1, -28)
-	resultsCountdown.TextXAlignment = Enum.TextXAlignment.Center
-	resultsCountdown.TextScaled = true
+	sizeLimit(eliminatedReason, 12, 18)
 end
 
 local function build()
@@ -666,8 +1106,9 @@ local function build()
 	screenGui = Instance.new("ScreenGui")
 	screenGui.Name = "RankedRaceUI"
 	screenGui.ResetOnSpawn = false
-	screenGui.IgnoreGuiInset = true
 	screenGui.DisplayOrder = 50
+	screenGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+	screenGui.IgnoreGuiInset = true
 	screenGui.Parent = playerGui
 
 	root = frame(screenGui, "Root", COLORS.Panel, 1)
@@ -676,13 +1117,15 @@ local function build()
 	root.Visible = false
 
 	makeTopBar()
-	makeTrack()
-	makeRacePanel()
+	makeStageStrip()
+	makeEffects()
 	makePowerups()
 	makeTargetPanel()
+	makeTimer()
 	makeQuestionPanel()
-	makeOverlays()
+	makeBoard()
 	makeResults()
+	makeOverlays()
 
 	selfButton.Activated:Connect(function()
 		if powerupHandler then
@@ -758,6 +1201,59 @@ function RankedRaceUIController.Init()
 	build()
 end
 
+renderBoard = function()
+	for _, row in pairs(racerRows) do
+		row:Destroy()
+	end
+	table.clear(racerRows)
+	updateBoardTabs()
+
+	for index, entry in ipairs(boardEntries()) do
+		local row = frame(racerList, `Row_{index}`, COLORS.PanelLight, 0)
+		row.Size = UDim2.new(1, -8, 0, 36)
+		row.LayoutOrder = index
+		corner(row, 10)
+		if entry.isLocal then
+			stroke(row, COLORS.Gold, 2)
+		end
+
+		local badge = frame(row, "Rank", RANK_COLORS[entry.rank] or COLORS.Dark, 0)
+		badge.AnchorPoint = Vector2.new(0, 0.5)
+		badge.Position = UDim2.new(0, 8, 0.5, 0)
+		badge.Size = UDim2.fromOffset(28, 28)
+		corner(badge, 6)
+
+		local rankLabel = label(
+			badge,
+			"Number",
+			tostring(entry.rank),
+			16,
+			if RANK_COLORS[entry.rank] then COLORS.Dark else COLORS.Text,
+			"h2"
+		)
+		rankLabel.Size = UDim2.fromScale(1, 1)
+		rankLabel.TextXAlignment = Enum.TextXAlignment.Center
+
+		local name = label(
+			row,
+			"Name",
+			entry.name,
+			15,
+			if entry.isLocal then COLORS.Gold elseif entry.dim then COLORS.Muted else COLORS.Text
+		)
+		name.Size = UDim2.new(1, -120, 1, 0)
+		name.Position = UDim2.new(0, 46, 0, 0)
+		name.TextTruncate = Enum.TextTruncate.AtEnd
+
+		local value = label(row, "Value", tostring(entry.value), 18, COLORS.Gold, "h2")
+		value.Size = UDim2.new(0, 60, 1, 0)
+		value.Position = UDim2.new(1, -68, 0, 0)
+		value.TextXAlignment = Enum.TextXAlignment.Right
+
+		table.insert(racerRows, row)
+	end
+end
+
 function RankedRaceUIController.SetAnswerHandler(handler)
 	answerHandler = handler
 end
@@ -776,13 +1272,13 @@ function RankedRaceUIController.ShowStarting(payload)
 	startOverlay.Visible = true
 	eliminatedOverlay.Visible = false
 	resultsPanel.Visible = false
-	questionPanel.Visible = false
+	setQuestionVisible(false)
 	questionVisible = false
 	targetPanel.Visible = false
-	phaseLabel.Text = "GET READY"
-	phaseLabel.TextColor3 = COLORS.Gold
+	updateEffects({})
 	if payload and payload.finishPosition then
-		peakLabel.Text = `Answer TRUE or FALSE. First to {payload.finishPosition} wins.`
+		finishPosition = payload.finishPosition
+		noticeLabel.Text = `Answer TRUE or FALSE. First to {payload.finishPosition} wins.`
 	end
 end
 
@@ -799,77 +1295,24 @@ function RankedRaceUIController.SetRaceState(payload)
 	end
 
 	root.Visible = true
-	globalLabel.Text = `PEAK {payload.globalPeak or 0} / {payload.finishPosition or 25}`
-	thresholdLabel.Text = `CRUMBLE BELOW {payload.destructionThreshold or 0}`
+	finishPosition = payload.finishPosition or finishPosition
+	globalLabel.Text = `{payload.globalPeak or 0} / {finishPosition}`
+	thresholdLabel.Text = tostring(payload.destructionThreshold or 0)
 
-	if payload.phase == "STARTING" then
-		phaseLabel.Text = "GET READY"
-		phaseLabel.TextColor3 = COLORS.Gold
-	elseif payload.phase == "RUNNING" then
-		phaseLabel.Text = "LIVE"
-		phaseLabel.TextColor3 = COLORS.Green
-	elseif payload.phase == "RESULTS" then
-		phaseLabel.Text = "FINISHED"
-		phaseLabel.TextColor3 = COLORS.Gold
-	end
-
-	local platforms = payload.platforms or {}
-	for index, state in ipairs(platforms) do
-		local segment = segments[index]
-		if segment then
-			if state == "Intact" then
-				segment.BackgroundColor3 = COLORS.Green
-			elseif state == "Unstable" then
-				segment.BackgroundColor3 = COLORS.Orange
-			elseif state == "Crumbled" then
-				segment.BackgroundColor3 = COLORS.Dark
-			end
+	latestPlatforms = payload.platforms or {}
+	localPosition = 0
+	for _, player in ipairs(payload.players or {}) do
+		if player.userId == localPlayer.UserId then
+			localPosition = player.position or 0
 		end
 	end
+	renderStages()
 
-	if markerLayer then
-		for _, child in ipairs(markerLayer:GetChildren()) do
-			if child:IsA("Frame") then
-				child:Destroy()
-			end
-		end
-
-		local trackLength = payload.finishPosition or 25
-		for index, player in ipairs(payload.players or {}) do
-			local marker = frame(markerLayer, `Player_{player.userId}`, COLORS.Blue, 0)
-			marker.Size = UDim2.fromOffset(20, 20)
-			marker.AnchorPoint = Vector2.new(0.5, 0.5)
-			local ratio = math.clamp((player.position or 0) / trackLength, 0, 1)
-			local row = (index - 1) % 3
-			marker.Position = UDim2.new(ratio, 0, 0.2 + row * 0.28, 0)
-			corner(marker, 10)
-
-			local isLocal = player.userId == localPlayer.UserId
-			if player.isWinner then
-				marker.BackgroundColor3 = COLORS.Gold
-			elseif isLocal then
-				marker.BackgroundColor3 = COLORS.Blue
-			elseif player.status == "Eliminated" or player.status == "Disconnected" then
-				marker.BackgroundColor3 = COLORS.Red
-			else
-				marker.BackgroundColor3 = COLORS.PanelLight
-			end
-
-			local initials = label(marker, "Initial", string.sub(player.name or "?", 1, 1), 10, COLORS.Text)
-			initials.Size = UDim2.fromScale(1, 1)
-			initials.TextXAlignment = Enum.TextXAlignment.Center
-			initials.TextScaled = true
-
-			if isLocal then
-				local outline = Instance.new("UIStroke")
-				outline.Color = COLORS.Text
-				outline.Thickness = 2
-				outline.Parent = marker
-			end
-		end
+	boardData = { kind = "race", items = payload.players or {} }
+	if boardMode == "Answers" then
+		boardMode = "Wins"
 	end
-
-	rebuildRacers(payload.players or {})
+	renderBoard()
 end
 
 function RankedRaceUIController.ShowQuestion(payload)
@@ -881,7 +1324,7 @@ function RankedRaceUIController.ShowQuestion(payload)
 	root.Visible = true
 	startOverlay.Visible = false
 	eliminatedOverlay.Visible = false
-	questionPanel.Visible = true
+	setQuestionVisible(true)
 	questionVisible = true
 	submitted = false
 
@@ -889,7 +1332,7 @@ function RankedRaceUIController.ShowQuestion(payload)
 	currentDuration = math.max(payload.duration or 1, 0.1)
 
 	categoryLabel.Text = string.upper(payload.category or "TRUE OR FALSE")
-	positionLabel.Text = `POSITION {payload.position or 0} / 25`
+	positionLabel.Text = `QUESTION {payload.position or 0} / {finishPosition}`
 	statementLabel.Text = payload.statement or ""
 	timerLabel.Text = formatSeconds(currentDuration)
 	timerFill.Size = UDim2.fromScale(1, 1)
@@ -903,6 +1346,7 @@ function RankedRaceUIController.ShowQuestion(payload)
 		end
 		categoryLabel.Text = string.format("%s  ·  MODIFIER %+d", categoryLabel.Text, total)
 	end
+	updateEffects(modifiers)
 
 	paintAnswers(true)
 	closeTargetPanel()
@@ -1008,7 +1452,7 @@ end
 
 function RankedRaceUIController.ShowEliminated(payload)
 	build()
-	questionPanel.Visible = false
+	setQuestionVisible(false)
 	questionVisible = false
 	feedbackPanel.Visible = false
 	closeTargetPanel()
@@ -1026,13 +1470,17 @@ function RankedRaceUIController.ShowResults(payload)
 
 	startOverlay.Visible = false
 	eliminatedOverlay.Visible = false
-	questionPanel.Visible = false
+	setQuestionVisible(false)
 	questionVisible = false
 	feedbackPanel.Visible = false
 	closeTargetPanel()
 	resultsPanel.Visible = true
 	resultsVisible = true
 	resultsDeadline = payload.resultsDeadline or 0
+
+	boardMode = "Wins"
+	boardData = { kind = "results", items = payload.rankings or {} }
+	renderBoard()
 
 	if payload.winnerUserId then
 		local winnerName = "Unknown"
@@ -1042,58 +1490,21 @@ function RankedRaceUIController.ShowResults(payload)
 				break
 			end
 		end
-		local reason = if payload.endReason == "LAST_PLAYER_STANDING"
-			then "Last player standing"
-			else "First to finish"
-		resultsTitle.Text = "RACE COMPLETE"
-		resultsWinner.Text = `WINNER: {winnerName}  ·  {reason}`
+		resultsBanner.BackgroundColor3 = COLORS.Gold
+		resultsTitle.Text = "RACE FINISHED!"
+		resultsTitle.TextColor3 = COLORS.Text
+		if payload.winnerUserId == localPlayer.UserId then
+			resultsWinner.Text = "You're the winner!"
+		else
+			resultsWinner.Text = `Winner: {winnerName}`
+		end
 		resultsWinner.TextColor3 = COLORS.Gold
 	else
+		resultsBanner.BackgroundColor3 = COLORS.Red
 		resultsTitle.Text = "NO WINNER"
+		resultsTitle.TextColor3 = COLORS.Text
 		resultsWinner.Text = "Every racer was eliminated or disconnected."
 		resultsWinner.TextColor3 = COLORS.Red
-	end
-
-	for _, child in ipairs(resultsList:GetChildren()) do
-		if child:IsA("GuiObject") then
-			child:Destroy()
-		end
-	end
-
-	for _, entry in ipairs(payload.rankings or {}) do
-		local row = frame(resultsList, `Result_{entry.rank}`, COLORS.PanelLight, 0.12)
-		row.Size = UDim2.new(1, -8, 0, 46)
-		row.LayoutOrder = entry.rank
-		corner(row, 8)
-
-		local color = COLORS.Text
-		if entry.isWinner then
-			color = COLORS.Gold
-		elseif entry.status == "Eliminated" then
-			color = COLORS.Red
-		end
-
-		local rank = label(row, "Rank", `#{entry.rank}`, 16, color)
-		rank.Size = UDim2.new(0.12, 0, 1, 0)
-		rank.Position = UDim2.new(0, 8, 0, 0)
-		rank.TextXAlignment = Enum.TextXAlignment.Center
-
-		local name = label(row, "Name", entry.name, 15, color)
-		name.Size = UDim2.new(0.55, -8, 1, 0)
-		name.Position = UDim2.new(0.14, 0, 0, 0)
-		name.TextTruncate = Enum.TextTruncate.AtEnd
-
-		local info = label(
-			row,
-			"Info",
-			string.format("%d/25 · %d correct", entry.position or 0, entry.correctAnswers or 0),
-			13,
-			COLORS.Muted
-		)
-		info.Size = UDim2.new(0.3, -8, 1, 0)
-		info.Position = UDim2.new(0.7, 0, 0, 0)
-		info.TextXAlignment = Enum.TextXAlignment.Right
-		info.TextScaled = true
 	end
 end
 
@@ -1126,12 +1537,12 @@ function RankedRaceUIController.ShowToast(payload)
 			end
 		end)
 	elseif payload.kind == "PlatformWarning" then
-		-- The track itself is the warning; the progress bar updates immediately.
-		peakLabel.Text = `Warning: platforms below {payload.threshold or 0} are unstable`
+		-- The track itself is the warning; the stage strip updates from the next race state.
+		noticeLabel.Text = `Warning: platforms below {payload.threshold or 0} are unstable`
 	elseif payload.kind == "PlatformCrumbled" then
-		peakLabel.Text = `Platform {payload.position or 0} crumbled`
+		noticeLabel.Text = `Platform {payload.position or 0} crumbled`
 	elseif payload.kind == "GlobalCooldownReset" then
-		peakLabel.Text = tostring(payload.message or "")
+		noticeLabel.Text = tostring(payload.message or "")
 	end
 end
 
@@ -1144,7 +1555,7 @@ function RankedRaceUIController.Close()
 	eliminatedOverlay.Visible = false
 	resultsPanel.Visible = false
 	feedbackPanel.Visible = false
-	questionPanel.Visible = false
+	setQuestionVisible(false)
 	targetPanel.Visible = false
 	questionVisible = false
 	resultsVisible = false
