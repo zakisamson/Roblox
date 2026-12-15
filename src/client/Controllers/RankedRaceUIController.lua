@@ -26,8 +26,7 @@ local STAGE_STRIP_Y = 70
 local STAGE_STRIP_HEIGHT = 50
 local STAGE_CELL_SIZE = 38
 local DEFAULT_FINISH = 25
-local ELLIPSIS = "..."
-local STAGE_SLOT_COUNT = 16
+local STAGE_SLOT_COUNT = 25
 
 local COLORS = {
 	Panel = Color3.fromRGB(25, 31, 47),
@@ -309,31 +308,10 @@ local function ring(parent, color, position, size, thickness)
 end
 
 local function renderStages()
-	local items = {}
-	local lastShown = nil
-	for position = 1, finishPosition do
-		local shown = position <= 6
-			or position == finishPosition
-			or (position >= localPosition - 2 and position <= localPosition + 3)
-		if shown then
-			if lastShown and position - lastShown > 1 then
-				table.insert(items, ELLIPSIS)
-			end
-			table.insert(items, position)
-			lastShown = position
-		end
-	end
-
 	for index, slot in ipairs(stageSlots) do
-		local item = items[index]
+		local item = if index <= finishPosition then index else nil
 		if item == nil then
 			slot.cell.Visible = false
-		elseif item == ELLIPSIS then
-			slot.cell.Visible = true
-			slot.cell.BackgroundTransparency = 1
-			slot.text.Text = ELLIPSIS
-			slot.text.TextColor3 = COLORS.Muted
-			slot.pointer.Visible = false
 		else
 			local state = latestPlatforms[item + 1] or "Intact"
 			local color = COLORS.Upcoming
@@ -432,8 +410,16 @@ end
 
 local function makeStageStrip()
 	stageStrip = frame(root, "StageStrip", COLORS.Panel, 0.04)
-	stageStrip.Position = UDim2.new(0, SIDE_MARGIN, 0, STAGE_STRIP_Y)
-	stageStrip.Size = UDim2.new(1, -SIDE_MARGIN * 2, 0, STAGE_STRIP_HEIGHT)
+	-- Fits its cells: width follows the numbers plus padding, centered under the top row.
+	stageStrip.AnchorPoint = Vector2.new(0.5, 0)
+	stageStrip.AutomaticSize = Enum.AutomaticSize.X
+	stageStrip.Position = UDim2.new(0.5, 0, 0, STAGE_STRIP_Y)
+	stageStrip.Size = UDim2.new(0, 0, 0, STAGE_STRIP_HEIGHT)
+
+	local stripPadding = Instance.new("UIPadding")
+	stripPadding.PaddingLeft = UDim.new(0, 12)
+	stripPadding.PaddingRight = UDim.new(0, 12)
+	stripPadding.Parent = stageStrip
 	corner(stageStrip, 14)
 	stroke(stageStrip, COLORS.Dark, 3)
 
