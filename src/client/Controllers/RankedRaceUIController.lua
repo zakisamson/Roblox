@@ -6,8 +6,10 @@
 ]]
 
 local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
 
 local localPlayer = Players.LocalPlayer
 
@@ -37,6 +39,7 @@ local COLORS = {
 	RankDark = Color3.fromRGB(45, 48, 56),
 	Text = Color3.fromRGB(255, 255, 255),
 	Muted = Color3.fromRGB(205, 211, 222),
+	ShortcutHint = Color3.fromRGB(225, 227, 234),
 	Gold = Color3.fromRGB(255, 211, 25),
 	Bronze = Color3.fromRGB(176, 97, 52),
 	Bone = Color3.fromRGB(245, 240, 224),
@@ -113,6 +116,7 @@ local feedbackPanel
 local feedbackTitle
 local feedbackSub
 local feedbackToken = 0
+local feedbackTweens = {}
 
 local startOverlay
 local eliminatedOverlay
@@ -129,6 +133,9 @@ local powerupHandler = nil
 local targetHandler = nil
 local answerEnabled = false
 local submitted = false
+local answerInputContext
+local trueKeyHint
+local falseKeyHint
 local currentExpiresAt = 0
 local currentDuration = 0
 local questionVisible = false
@@ -711,15 +718,28 @@ end
 local function setQuestionVisible(visible)
 	questionPanel.Visible = visible
 	timerPanel.Visible = visible
+	if answerInputContext then
+		answerInputContext.Enabled = visible and answerEnabled
+	end
 end
 
 local function paintAnswers(enabled)
 	answerEnabled = enabled
 	local fade = if enabled then 0 else 0.4
+	local hintFade = if enabled then 0.1 else 0.45
 	for _, button in ipairs({ trueButton, falseButton }) do
 		button.BackgroundTransparency = if enabled then 0.05 else 0.55
 		button.TextTransparency = fade
 		button.AutoButtonColor = enabled
+	end
+	if trueKeyHint then
+		trueKeyHint.TextTransparency = hintFade
+	end
+	if falseKeyHint then
+		falseKeyHint.TextTransparency = hintFade
+	end
+	if answerInputContext then
+		answerInputContext.Enabled = enabled and questionVisible
 	end
 	for _, bar in ipairs(answerIconBars) do
 		bar.BackgroundTransparency = if enabled then 0 else 0.55
@@ -731,6 +751,49 @@ local function paintAnswers(enabled)
 	if falseButtonStroke then
 		falseButtonStroke.Transparency = fade
 	end
+end
+
+local function getOrCreateQuestionInputContext()
+	local inputsFolder = ReplicatedStorage:FindFirstChild("Inputs")
+	if not inputsFolder or not inputsFolder:IsA("Folder") then
+		inputsFolder = ReplicatedStorage:FindFirstChild("RankedRaceInputs")
+		if not inputsFolder or not inputsFolder:IsA("Folder") then
+			inputsFolder = Instance.new("Folder")
+			inputsFolder.Name = "RankedRaceInputs"
+			inputsFolder.Parent = ReplicatedStorage
+		end
+	end
+
+	local context = inputsFolder:FindFirstChild("RankedRaceQuestionContext")
+	if not context or not context:IsA("InputContext") then
+		context = Instance.new("InputContext")
+		context.Name = "RankedRaceQuestionContext"
+		context.Priority = 2000
+		context.Enabled = false
+		context.Parent = inputsFolder
+	end
+
+	return context
+end
+
+local function getOrCreateAnswerAction(context, name, keyCode)
+	local action = context:FindFirstChild(name)
+	if not action or not action:IsA("InputAction") then
+		action = Instance.new("InputAction")
+		action.Name = name
+		action.Type = Enum.InputActionType.Bool
+		action.Parent = context
+	end
+
+	local binding = action:FindFirstChild("Keyboard")
+	if not binding or not binding:IsA("InputBinding") then
+		binding = Instance.new("InputBinding")
+		binding.Name = "Keyboard"
+		binding.Parent = action
+	end
+	binding.KeyCode = keyCode
+
+	return action
 end
 
 local function drawAnswerIcon(parent, isCheck)
@@ -805,6 +868,20 @@ local function makeQuestionPanel()
 	trueIcon.Size = UDim2.fromOffset(40, 40)
 	drawAnswerIcon(trueIcon, true)
 
+	local function makeShortcutHint(button, name, key)
+		local hint = label(button, name, key, 14, COLORS.ShortcutHint, "h2")
+		hint.AnchorPoint = Vector2.new(1, 1)
+		hint.Position = UDim2.new(1, -8, 1, -6)
+		hint.Size = UDim2.fromOffset(22, 18)
+		hint.TextXAlignment = Enum.TextXAlignment.Center
+		hint.TextYAlignment = Enum.TextYAlignment.Center
+		hint.TextTransparency = 0.1
+		hint.ZIndex = button.ZIndex + 1
+		return hint
+	end
+
+	trueKeyHint = makeShortcutHint(trueButton, "ShortcutHint", "Q")
+
 	falseButton = textButton(answerRow, "False", tracked("FALSE"), COLORS.Red, "h1")
 	falseButton.Size = UDim2.new(0.48, 0, 1, 0)
 	falseButton.Position = UDim2.new(0.52, 0, 0, 0)
@@ -816,24 +893,36 @@ local function makeQuestionPanel()
 	falseIcon.Size = UDim2.fromOffset(40, 40)
 	drawAnswerIcon(falseIcon, false)
 
-	trueButton.Activated:Connect(function()
-		if answerEnabled and not submitted then
-			submitted = true
-			paintAnswers(false)
-			if answerHandler then
-				answerHandler(true)
-			end
+	falseKeyHint = makeShortcutHint(falseButton, "ShortcutHint", "E")
+
+	local function submitAnswer(answer: boolean)
+		if not questionVisible or not answerEnabled or submitted or UserInputService:GetFocusedTextBox() then
+			return
 		end
+		submitted = true
+		paintAnswers(false)
+		if answerHandler then
+			answerHandler(answer)
+		end
+	end
+
+	answerInputContext = getOrCreateQuestionInputContext()
+	answerInputContext.Enabled = false
+	local answerTrueAction = getOrCreateAnswerAction(answerInputContext, "AnswerTrue", Enum.KeyCode.Q)
+	local answerFalseAction = getOrCreateAnswerAction(answerInputContext, "AnswerFalse", Enum.KeyCode.E)
+	answerTrueAction.Pressed:Connect(function()
+		submitAnswer(true)
+	end)
+	answerFalseAction.Pressed:Connect(function()
+		submitAnswer(false)
+	end)
+
+	trueButton.Activated:Connect(function()
+		submitAnswer(true)
 	end)
 
 	falseButton.Activated:Connect(function()
-		if answerEnabled and not submitted then
-			submitted = true
-			paintAnswers(false)
-			if answerHandler then
-				answerHandler(false)
-			end
-		end
+		submitAnswer(false)
 	end)
 end
 
@@ -1011,6 +1100,38 @@ local function makeOverlays()
 	sizeLimit(eliminatedReason, 12, 18)
 end
 
+local function cancelFeedbackTweens()
+	local activeTweens = feedbackTweens
+	feedbackTweens = {}
+	for _, tween in ipairs(activeTweens) do
+		tween:Cancel()
+	end
+end
+
+local function prepareFeedback(): number
+	feedbackToken += 1
+	cancelFeedbackTweens()
+
+	feedbackPanel.Visible = true
+	feedbackPanel.BackgroundTransparency = 0.03
+	feedbackTitle.TextTransparency = 0
+	feedbackSub.TextTransparency = 0
+	local outline = feedbackPanel:FindFirstChildWhichIsA("UIStroke")
+	if outline then
+		outline.Transparency = 0.2
+	end
+
+	return feedbackToken
+end
+
+local function dismissFeedback()
+	feedbackToken += 1
+	cancelFeedbackTweens()
+	if feedbackPanel then
+		feedbackPanel.Visible = false
+	end
+end
+
 local function build()
 	if built then
 		return
@@ -1041,9 +1162,9 @@ local function build()
 	makeEffects()
 	makePowerups()
 	makeTargetPanel()
-	makeTimer()
 	makeQuestionTimerGroup()
 	makeQuestionPanel()
+	makeTimer()
 	makeBoard()
 	makeResults()
 	makeOverlays()
@@ -1197,6 +1318,7 @@ function RankedRaceUIController.ShowStarting(payload)
 	startOverlay.Visible = true
 	eliminatedOverlay.Visible = false
 	resultsPanel.Visible = false
+	dismissFeedback()
 	setQuestionVisible(false)
 	questionVisible = false
 	targetPanel.Visible = false
@@ -1293,13 +1415,7 @@ function RankedRaceUIController.ShowFeedback(payload)
 	questionVisible = false
 	timerLabel.Text = "—"
 
-	feedbackToken += 1
-	local token = feedbackToken
-
-	feedbackPanel.Visible = true
-	feedbackPanel.BackgroundTransparency = 0.03
-	feedbackTitle.TextTransparency = 0
-	feedbackSub.TextTransparency = 0
+	local token = prepareFeedback()
 
 	if payload.eliminated then
 		feedbackTitle.Text = "ELIMINATED"
@@ -1334,16 +1450,27 @@ function RankedRaceUIController.ShowFeedback(payload)
 		if token ~= feedbackToken then
 			return
 		end
-		TweenService:Create(feedbackPanel, TweenInfo.new(0.25), { BackgroundTransparency = 1 }):Play()
-		TweenService:Create(feedbackTitle, TweenInfo.new(0.25), { TextTransparency = 1 }):Play()
-		local tween = TweenService:Create(feedbackSub, TweenInfo.new(0.25), { TextTransparency = 1 })
-		tween:Play()
-		tween.Completed:Wait()
+
+		local tweens = {
+			TweenService:Create(feedbackPanel, TweenInfo.new(0.25), { BackgroundTransparency = 1 }),
+			TweenService:Create(feedbackTitle, TweenInfo.new(0.25), { TextTransparency = 1 }),
+			TweenService:Create(feedbackSub, TweenInfo.new(0.25), { TextTransparency = 1 }),
+		}
+		local outline = feedbackPanel:FindFirstChildWhichIsA("UIStroke")
+		if outline then
+			table.insert(tweens, TweenService:Create(outline, TweenInfo.new(0.25), { Transparency = 1 }))
+		end
+		feedbackTweens = tweens
+		for _, tween in ipairs(tweens) do
+			tween:Play()
+		end
+		tweens[#tweens].Completed:Wait()
 		if token == feedbackToken then
 			feedbackPanel.Visible = false
 		end
 	end)
 end
+			feedbackTweens = {}
 
 function RankedRaceUIController.SetPowerupState(payload)
 	build()
@@ -1379,7 +1506,7 @@ function RankedRaceUIController.ShowEliminated(payload)
 	build()
 	setQuestionVisible(false)
 	questionVisible = false
-	feedbackPanel.Visible = false
+	dismissFeedback()
 	closeTargetPanel()
 	eliminatedOverlay.Visible = true
 	eliminatedReason.Text = if payload and payload.reason
@@ -1397,7 +1524,7 @@ function RankedRaceUIController.ShowResults(payload)
 	eliminatedOverlay.Visible = false
 	setQuestionVisible(false)
 	questionVisible = false
-	feedbackPanel.Visible = false
+	dismissFeedback()
 	closeTargetPanel()
 	resultsPanel.Visible = true
 	resultsVisible = true
@@ -1437,27 +1564,23 @@ function RankedRaceUIController.ShowToast(payload)
 		return
 	end
 	if payload.kind == "PowerupRejected" then
-		feedbackToken += 1
-		local token = feedbackToken
-		feedbackPanel.Visible = true
+		local token = prepareFeedback()
 		feedbackTitle.Text = "POWER-UP REJECTED"
 		feedbackTitle.TextColor3 = COLORS.Red
 		feedbackSub.Text = tostring(payload.reason or "Unavailable")
 		task.delay(1.6, function()
 			if token == feedbackToken then
-				feedbackPanel.Visible = false
+				dismissFeedback()
 			end
 		end)
 	elseif payload.kind == "PowerupUsed" or payload.kind == "PowerupEarned" then
-		feedbackToken += 1
-		local token = feedbackToken
-		feedbackPanel.Visible = true
+		local token = prepareFeedback()
 		feedbackTitle.Text = if payload.kind == "PowerupEarned" then "POWER-UP EARNED" else "POWER-UP"
 		feedbackTitle.TextColor3 = COLORS.Gold
 		feedbackSub.Text = payload.message or ""
 		task.delay(1.6, function()
 			if token == feedbackToken then
-				feedbackPanel.Visible = false
+				dismissFeedback()
 			end
 		end)
 	elseif payload.kind == "PlatformWarning" then
@@ -1478,7 +1601,7 @@ function RankedRaceUIController.Close()
 	startOverlay.Visible = false
 	eliminatedOverlay.Visible = false
 	resultsPanel.Visible = false
-	feedbackPanel.Visible = false
+	dismissFeedback()
 	setQuestionVisible(false)
 	targetPanel.Visible = false
 	questionVisible = false
