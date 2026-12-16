@@ -27,6 +27,8 @@ local STAGE_STRIP_HEIGHT = 50
 local STAGE_CELL_SIZE = 38
 local DEFAULT_FINISH = 25
 local STAGE_SLOT_COUNT = 25
+local QUESTION_TIMER_GROUP_WIDTH = 811
+local QUESTION_TIMER_GROUP_HEIGHT = 280
 
 local COLORS = {
 	Panel = Color3.fromRGB(25, 31, 47),
@@ -96,8 +98,8 @@ local timerPanel
 local timerLabel
 local timerFill
 
+local questionTimerGroup
 local questionPanel
-local positionLabel
 local categoryLabel
 local escapeLabel
 local statementLabel
@@ -664,9 +666,23 @@ local function makeTargetPanel()
 	layout.Parent = targetList
 end
 
+local function makeQuestionTimerGroup()
+	questionTimerGroup = frame(root, "QuestionTimerGroup", COLORS.Panel, 1)
+	questionTimerGroup.BackgroundTransparency = 1
+	questionTimerGroup.AnchorPoint = Vector2.new(0.5, 1)
+	questionTimerGroup.Position = UDim2.new(0.5, 0, 1, -20)
+	questionTimerGroup.Size = UDim2.new(
+		QUESTION_TIMER_GROUP_WIDTH / CANVAS_WIDTH,
+		0,
+		QUESTION_TIMER_GROUP_HEIGHT / CANVAS_HEIGHT,
+		0
+	)
+end
+
 local function makeTimer()
-	timerPanel = frame(root, "Timer", COLORS.Panel, 0.04)
-	canvasRect(timerPanel, 18, 388, 190, 222)
+	timerPanel = frame(questionTimerGroup, "Timer", COLORS.Panel, 0.04)
+	timerPanel.Position = UDim2.new(0, 0, 34 / QUESTION_TIMER_GROUP_HEIGHT, 0)
+	timerPanel.Size = UDim2.new(190 / QUESTION_TIMER_GROUP_WIDTH, 0, 222 / QUESTION_TIMER_GROUP_HEIGHT, 0)
 	corner(timerPanel, 18)
 	stroke(timerPanel, COLORS.Dark, 4)
 	timerPanel.Visible = false
@@ -736,26 +752,24 @@ local function drawAnswerIcon(parent, isCheck)
 end
 
 local function makeQuestionPanel()
-	questionPanel = frame(root, "Question", COLORS.Panel, 0.03)
-	canvasRect(questionPanel, 188, 354, 641, 280)
+	questionPanel = frame(questionTimerGroup, "Question", COLORS.Panel, 0.03)
+	questionPanel.Position = UDim2.new(170 / QUESTION_TIMER_GROUP_WIDTH, 0, 0, 0)
+	questionPanel.Size = UDim2.new(641 / QUESTION_TIMER_GROUP_WIDTH, 0, 1, 0)
 	questionPanel.ZIndex = 2
 	corner(questionPanel, 18)
 	stroke(questionPanel, COLORS.Dark, 4)
 	questionPanel.Visible = false
 
-	local _, headerTitle = tab(questionPanel, "Header", "QUESTION 0 / 25", 0.44, COLORS.Gold)
-	positionLabel = headerTitle
-
 	categoryLabel = label(questionPanel, "Category", "CATEGORY", 14, COLORS.Muted)
 	categoryLabel.Size = UDim2.new(0.9, 0, 0, 20)
-	categoryLabel.Position = UDim2.new(0.05, 0, 0.18, 0)
+	categoryLabel.Position = UDim2.new(0.05, 0, 0.08, 0)
 	categoryLabel.TextXAlignment = Enum.TextXAlignment.Center
 	categoryLabel.TextScaled = true
 	sizeLimit(categoryLabel, 10, 14)
 
 	statementLabel = label(questionPanel, "Statement", "", 32, COLORS.Text, "h2")
 	statementLabel.Size = UDim2.new(0.9, 0, 0.3, 0)
-	statementLabel.Position = UDim2.new(0.05, 0, 0.26, 0)
+	statementLabel.Position = UDim2.new(0.05, 0, 0.18, 0)
 	statementLabel.TextXAlignment = Enum.TextXAlignment.Center
 	statementLabel.TextYAlignment = Enum.TextYAlignment.Center
 	statementLabel.TextWrapped = true
@@ -1028,6 +1042,7 @@ local function build()
 	makePowerups()
 	makeTargetPanel()
 	makeTimer()
+	makeQuestionTimerGroup()
 	makeQuestionPanel()
 	makeBoard()
 	makeResults()
@@ -1174,9 +1189,6 @@ end
 local function updateProgressCounters()
 	local progressText = `{localPosition} / {finishPosition}`
 	globalLabel.Text = `PROGRESS {progressText}`
-	if positionLabel then
-		positionLabel.Text = `QUESTION {progressText}`
-	end
 end
 
 function RankedRaceUIController.ShowStarting(payload)
