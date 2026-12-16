@@ -687,7 +687,7 @@ local function makeQuestionTimerGroup()
 end
 
 local function makeTimer()
-	timerPanel = frame(questionTimerGroup, "Timer", COLORS.Panel, 0.04)
+	timerPanel = frame(questionTimerGroup, "Timer", COLORS.Panel, 0)
 	timerPanel.Position = UDim2.new(0, 0, 34 / QUESTION_TIMER_GROUP_HEIGHT, 0)
 	timerPanel.Size = UDim2.new(190 / QUESTION_TIMER_GROUP_WIDTH, 0, 222 / QUESTION_TIMER_GROUP_HEIGHT, 0)
 	corner(timerPanel, 18)
@@ -815,7 +815,7 @@ local function drawAnswerIcon(parent, isCheck)
 end
 
 local function makeQuestionPanel()
-	questionPanel = frame(questionTimerGroup, "Question", COLORS.Panel, 0.03)
+	questionPanel = frame(questionTimerGroup, "Question", COLORS.Panel, 0)
 	questionPanel.Position = UDim2.new(170 / QUESTION_TIMER_GROUP_WIDTH, 0, 0, 0)
 	questionPanel.Size = UDim2.new(641 / QUESTION_TIMER_GROUP_WIDTH, 0, 1, 0)
 	questionPanel.ZIndex = 2
