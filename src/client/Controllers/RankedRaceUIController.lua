@@ -32,9 +32,12 @@ local COLORS = {
 	Panel = Color3.fromRGB(25, 31, 47),
 	PanelLight = Color3.fromRGB(39, 48, 67),
 	Dark = Color3.fromRGB(7, 10, 18),
+	RankDark = Color3.fromRGB(45, 48, 56),
 	Text = Color3.fromRGB(255, 255, 255),
 	Muted = Color3.fromRGB(205, 211, 222),
 	Gold = Color3.fromRGB(255, 211, 25),
+	Bronze = Color3.fromRGB(176, 97, 52),
+	Bone = Color3.fromRGB(245, 240, 224),
 	Green = Color3.fromRGB(17, 200, 46),
 	Red = Color3.fromRGB(226, 31, 40),
 	Blue = Color3.fromRGB(20, 111, 245),
@@ -53,7 +56,7 @@ local EFFECT_ROWS = {
 local RANK_COLORS = {
 	[1] = COLORS.Gold,
 	[2] = COLORS.Silver,
-	[3] = COLORS.Orange,
+	[3] = COLORS.Bronze,
 }
 
 local screenGui
@@ -71,9 +74,6 @@ local finishPosition = DEFAULT_FINISH
 local racerPanel
 local racerList
 local racerRows = {}
-local boardTabWins
-local boardTabAnswers
-local boardMode = "Wins"
 local boardData = { kind = "race", items = {} }
 local renderBoard
 
@@ -826,102 +826,51 @@ end
 local function makeBoard()
 	racerPanel = frame(root, "Leaderboard", COLORS.Panel, 0.04)
 	canvasRect(racerPanel, 1333, 321, 324, 320)
+	racerPanel.Position = UDim2.new(racerPanel.Position.X.Scale, racerPanel.Position.X.Offset, 0.25, 0)
 	corner(racerPanel, 16)
 	stroke(racerPanel, COLORS.Dark, 4)
-
-	local trophy = frame(racerPanel, "Trophy", COLORS.Panel, 1)
-	trophy.Size = UDim2.fromOffset(34, 34)
-	trophy.Position = UDim2.fromOffset(12, 12)
-	part(trophy, COLORS.Gold, UDim2.fromScale(0.5, 0.34), UDim2.fromScale(0.7, 0.5), 0, false)
-	part(trophy, COLORS.Gold, UDim2.fromScale(0.5, 0.76), UDim2.fromScale(0.2, 0.22), 0, false)
-	part(trophy, COLORS.Gold, UDim2.fromScale(0.5, 0.95), UDim2.fromScale(0.6, 0.1), 0, false)
-
-	local header = label(racerPanel, "Header", "RACE LEADERBOARD", 26, COLORS.Text, "h1")
-	header.Size = UDim2.new(1, -60, 0, 34)
-	header.Position = UDim2.new(0, 54, 0, 12)
-	header.TextScaled = true
-	sizeLimit(header, 14, 26)
-
-	boardTabWins = textButton(racerPanel, "TabWins", "Most Wins", COLORS.Gold, "h2")
-	boardTabWins.Size = UDim2.new(0.46, 0, 0, 34)
-	boardTabWins.Position = UDim2.new(0.03, 0, 0.15, 0)
-
-	boardTabAnswers = textButton(racerPanel, "TabAnswers", "Most Answers", COLORS.PanelLight, "h2")
-	boardTabAnswers.Size = UDim2.new(0.46, 0, 0, 34)
-	boardTabAnswers.Position = UDim2.new(0.51, 0, 0.15, 0)
-
-	boardTabWins.Activated:Connect(function()
-		boardMode = "Wins"
-		renderBoard()
-	end)
-
-	boardTabAnswers.Activated:Connect(function()
-		if boardData.kind == "results" then
-			boardMode = "Answers"
-			renderBoard()
-		end
-	end)
 
 	racerList = Instance.new("ScrollingFrame")
 	racerList.Name = "List"
 	racerList.BackgroundTransparency = 1
 	racerList.BorderSizePixel = 0
-	racerList.Position = UDim2.new(0.03, 0, 0.3, 0)
-	racerList.Size = UDim2.new(0.94, 0, 0.68, 0)
+	racerList.Position = UDim2.new(0, 0, 0.01, 0)
+	racerList.Size = UDim2.new(1, 0, 0.78, 0)
 	racerList.CanvasSize = UDim2.new(0, 0, 0, 0)
 	racerList.AutomaticCanvasSize = Enum.AutomaticSize.Y
 	racerList.ScrollBarThickness = 4
 	racerList.Parent = racerPanel
 
+	local listPadding = Instance.new("UIPadding")
+	listPadding.PaddingTop = UDim.new(0, 4)
+	listPadding.PaddingBottom = UDim.new(0, 4)
+	listPadding.Parent = racerList
+
 	local layout = Instance.new("UIListLayout")
 	layout.Padding = UDim.new(0, 5)
+	layout.HorizontalAlignment = Enum.HorizontalAlignment.Center
 	layout.SortOrder = Enum.SortOrder.LayoutOrder
 	layout.Parent = racerList
-end
-
-local function updateBoardTabs()
-	local winsActive = boardMode == "Wins"
-	boardTabWins.BackgroundColor3 = if winsActive then COLORS.Gold else COLORS.PanelLight
-	boardTabWins.TextColor3 = if winsActive then COLORS.Dark else COLORS.Muted
-
-	local answersActive = boardMode == "Answers"
-	boardTabAnswers.BackgroundColor3 = if answersActive then COLORS.Gold else COLORS.PanelLight
-	boardTabAnswers.TextColor3 = if answersActive then COLORS.Dark else COLORS.Muted
-	boardTabAnswers.TextTransparency = if boardData.kind == "results" then 0 else 0.5
 end
 
 local function boardEntries()
 	local entries = {}
 	local items = table.clone(boardData.items)
 
-	if boardData.kind == "results" then
-		if boardMode == "Answers" then
-			table.sort(items, function(a, b)
-				return (a.correctAnswers or 0) > (b.correctAnswers or 0)
-			end)
-		end
-		for index, entry in ipairs(items) do
-			table.insert(entries, {
-				rank = index,
-				name = entry.name or "Unknown",
-				value = if boardMode == "Answers" then entry.correctAnswers or 0 else entry.position or 0,
-				isLocal = entry.userId == localPlayer.UserId,
-				dim = entry.status == "Eliminated",
-			})
-		end
-	else
+	if boardData.kind ~= "results" then
 		table.sort(items, function(a, b)
 			return (a.position or 0) > (b.position or 0)
 		end)
-		for index, player in ipairs(items) do
-			table.insert(entries, {
-				rank = index,
-				name = player.name or "?",
-				value = player.position or 0,
-				isLocal = player.userId == localPlayer.UserId,
-				dim = player.status == "Eliminated" or player.status == "Disconnected",
-			})
-		end
+	end
+
+	for index, entry in ipairs(items) do
+		table.insert(entries, {
+			rank = index,
+			name = entry.name or "?",
+			value = entry.position or 0,
+			isLocal = entry.userId == localPlayer.UserId,
+			dim = entry.status == "Eliminated" or entry.status == "Disconnected",
+		})
 	end
 
 	return entries
@@ -1163,7 +1112,6 @@ renderBoard = function()
 		row:Destroy()
 	end
 	table.clear(racerRows)
-	updateBoardTabs()
 
 	for index, entry in ipairs(boardEntries()) do
 		local row = frame(racerList, `Row_{index}`, COLORS.PanelLight, 0)
@@ -1171,10 +1119,10 @@ renderBoard = function()
 		row.LayoutOrder = index
 		corner(row, 10)
 		if entry.isLocal then
-			stroke(row, COLORS.Gold, 2)
+			stroke(row, COLORS.Bone, 2)
 		end
 
-		local badge = frame(row, "Rank", RANK_COLORS[entry.rank] or COLORS.Dark, 0)
+		local badge = frame(row, "Rank", RANK_COLORS[entry.rank] or COLORS.RankDark, 0)
 		badge.AnchorPoint = Vector2.new(0, 0.5)
 		badge.Position = UDim2.new(0, 8, 0.5, 0)
 		badge.Size = UDim2.fromOffset(28, 28)
@@ -1223,6 +1171,14 @@ function RankedRaceUIController.SetTargetHandler(handler)
 	targetHandler = handler
 end
 
+local function updateProgressCounters()
+	local progressText = `{localPosition} / {finishPosition}`
+	globalLabel.Text = `PROGRESS {progressText}`
+	if positionLabel then
+		positionLabel.Text = `QUESTION {progressText}`
+	end
+end
+
 function RankedRaceUIController.ShowStarting(payload)
 	build()
 	root.Visible = true
@@ -1233,10 +1189,12 @@ function RankedRaceUIController.ShowStarting(payload)
 	questionVisible = false
 	targetPanel.Visible = false
 	updateEffects({})
+	localPosition = 0
 	if payload and payload.finishPosition then
 		finishPosition = payload.finishPosition
 		noticeLabel.Text = `Answer TRUE or FALSE. First to {payload.finishPosition} wins.`
 	end
+	updateProgressCounters()
 end
 
 function RankedRaceUIController.ShowRace()
@@ -1253,7 +1211,6 @@ function RankedRaceUIController.SetRaceState(payload)
 
 	root.Visible = true
 	finishPosition = payload.finishPosition or finishPosition
-	globalLabel.Text = `PROGRESS {payload.globalPeak or 0} / {finishPosition}`
 	thresholdLabel.Text = tostring(payload.destructionThreshold or 0)
 
 	latestPlatforms = payload.platforms or {}
@@ -1263,12 +1220,10 @@ function RankedRaceUIController.SetRaceState(payload)
 			localPosition = player.position or 0
 		end
 	end
+	updateProgressCounters()
 	renderStages()
 
 	boardData = { kind = "race", items = payload.players or {} }
-	if boardMode == "Answers" then
-		boardMode = "Wins"
-	end
 	renderBoard()
 end
 
@@ -1289,7 +1244,8 @@ function RankedRaceUIController.ShowQuestion(payload)
 	currentDuration = math.max(payload.duration or 1, 0.1)
 
 	categoryLabel.Text = string.upper(payload.category or "TRUE OR FALSE")
-	positionLabel.Text = `QUESTION {payload.position or 0} / {finishPosition}`
+	localPosition = payload.position or localPosition
+	updateProgressCounters()
 	statementLabel.Text = payload.statement or ""
 	timerLabel.Text = formatSeconds(currentDuration)
 	timerFill.Size = UDim2.fromScale(1, 1)
@@ -1435,7 +1391,6 @@ function RankedRaceUIController.ShowResults(payload)
 	resultsVisible = true
 	resultsDeadline = payload.resultsDeadline or 0
 
-	boardMode = "Wins"
 	boardData = { kind = "results", items = payload.rankings or {} }
 	renderBoard()
 
