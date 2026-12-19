@@ -1,12 +1,17 @@
 --[[
 	TriviaController
-	Greybox UI for the solo Trivia Mode (low-fi wireframe pass). It opens when
-	the player steps onto the TRIVIA pad and renders what TriviaService sends:
+	UI for the solo Trivia Mode. It opens when the player steps onto the
+	TRIVIA pad and renders what TriviaService sends:
 	Home -> 10 facts (skippable) -> 5 True/False questions with explanations
 	-> Results. Scores, rewards and streaks are decided by the server only.
 
+	Visual style follows the Ranked Race UI (navy panels, Bangers headings,
+	Gotham text). Purple is Trivia's own accent; every other colour keeps one
+	meaning: green = TRUE/correct, red = FALSE/wrong, gold = headings and
+	rewards, blue/green = main actions, silver = secondary actions.
+
 	Layout is built for a fixed 960 x 680 stage and scaled to the screen with
-	a UIScale, which keeps the greybox simple while the design settles.
+	a UIScale.
 ]]
 
 local CollectionService = game:GetService("CollectionService")
@@ -26,21 +31,35 @@ local TriviaController = {}
 local STAGE = Vector2.new(960, 680)
 local COLUMN_WIDTH = 860
 
-local INK = Color3.fromRGB(31, 31, 31)
-local WHITE = Color3.fromRGB(255, 255, 255)
-local SOFT = Color3.fromRGB(244, 244, 242)
-local LINE = Color3.fromRGB(181, 181, 176)
-local MUTED = Color3.fromRGB(92, 92, 88)
-local BAR_OFF = Color3.fromRGB(189, 189, 184)
-local NOTE = Color3.fromRGB(31, 68, 168)
-local OK_BG = Color3.fromRGB(227, 241, 231)
-local OK_BD = Color3.fromRGB(31, 122, 61)
-local NO_BG = Color3.fromRGB(251, 233, 231)
-local NO_BD = Color3.fromRGB(179, 38, 30)
+-- Palette shared with the Ranked Race UI.
+local C = {
+	Darkest = Color3.fromRGB(7, 10, 18),
+	Panel = Color3.fromRGB(25, 31, 47),
+	PanelLight = Color3.fromRGB(39, 48, 67),
+	White = Color3.fromRGB(255, 255, 255),
+	Muted = Color3.fromRGB(205, 211, 222),
+	Gold = Color3.fromRGB(255, 211, 25),
+	Green = Color3.fromRGB(17, 200, 46),
+	Red = Color3.fromRGB(226, 31, 40),
+	Blue = Color3.fromRGB(20, 111, 245),
+	Purple = Color3.fromRGB(150, 110, 230),
+	Orange = Color3.fromRGB(222, 111, 17),
+	Silver = Color3.fromRGB(190, 198, 212),
+}
 
-local FONT = Enum.Font.Gotham
-local FONT_BOLD = Enum.Font.GothamBold
-local FONT_BLACK = Enum.Font.GothamBlack
+-- Design tokens (px on the 960 x 680 stage).
+local T = {
+	PanelRadius = 14,
+	ButtonRadius = 10,
+	PanelStroke = 2,
+	ButtonHeight = 52,
+	PanelPadding = 24,
+	SectionSpacing = 14,
+}
+
+local FONT_HEADING = Enum.Font.Bangers -- H1 / H2
+local FONT_TITLE = Enum.Font.GothamBlack -- H3: questions, fact headlines
+local FONT_BODY = Enum.Font.GothamBold -- body and captions
 
 -- ---------------------------------------------------------------------------
 -- Build helpers
@@ -85,12 +104,12 @@ local function padding(parent, vertical, horizontal)
 	}, parent)
 end
 
-local function stack(parent, gap, horizontal)
+local function stack(parent, gap, horizontal, centered)
 	return new("UIListLayout", {
 		FillDirection = if horizontal then Enum.FillDirection.Horizontal else Enum.FillDirection.Vertical,
 		Padding = UDim.new(0, gap),
 		SortOrder = Enum.SortOrder.LayoutOrder,
-		VerticalAlignment = if horizontal then Enum.VerticalAlignment.Center else Enum.VerticalAlignment.Top,
+		VerticalAlignment = if horizontal or centered then Enum.VerticalAlignment.Center else Enum.VerticalAlignment.Top,
 	}, parent)
 end
 
@@ -108,9 +127,10 @@ local function text(parent, content, size, font, color, props)
 		BackgroundTransparency = 1,
 		Text = content,
 		TextSize = size,
-		Font = font or FONT,
-		TextColor3 = color or INK,
+		Font = font or FONT_BODY,
+		TextColor3 = color or C.White,
 		TextWrapped = true,
+		RichText = true,
 		TextXAlignment = Enum.TextXAlignment.Left,
 		TextYAlignment = Enum.TextYAlignment.Top,
 		Size = UDim2.new(1, 0, 0, 0),
@@ -122,36 +142,124 @@ local function text(parent, content, size, font, color, props)
 	return new("TextLabel", base, parent)
 end
 
-local function button(parent, content, primary, size, position)
+-- "primary" = blue navigation, "go" = green main action, "secondary" = silver.
+local function setButtonKind(instance, kind)
+	local stroke = instance:FindFirstChildOfClass("UIStroke")
+	if kind == "secondary" then
+		instance.BackgroundColor3 = C.PanelLight
+		instance.TextColor3 = C.White
+		stroke.Enabled = true
+	else
+		instance.BackgroundColor3 = if kind == "go" then C.Green else C.Blue
+		instance.TextColor3 = C.White
+		stroke.Enabled = false
+	end
+end
+
+local function button(parent, content, kind, size, position)
 	local instance = new("TextButton", {
 		Text = content,
-		TextSize = 16,
-		Font = FONT_BOLD,
-		TextColor3 = if primary then WHITE else INK,
-		BackgroundColor3 = if primary then INK else WHITE,
+		TextSize = 18,
+		Font = FONT_TITLE,
 		AutoButtonColor = true,
 		Size = size,
 		Position = position or UDim2.new(),
 	}, parent)
-	corner(instance, 10)
-	outline(instance, INK, 2)
+	corner(instance, T.ButtonRadius)
+	outline(instance, C.Silver, T.PanelStroke)
+	setButtonKind(instance, kind)
 	return instance
 end
 
 local function closeButton(parent, position)
-	local instance = button(parent, "X", false, UDim2.fromOffset(44, 44), position)
+	local instance = button(parent, "X", "secondary", UDim2.fromOffset(44, 44), position)
 	instance.TextSize = 18
-	instance.Font = FONT_BLACK
 	return instance
 end
 
-local function card(parent, props)
+-- Navy panel. Trivia panels carry the purple accent outline.
+local function panel(parent, props, accent)
 	local instance = box(parent, props)
 	instance.BackgroundTransparency = 0
-	instance.BackgroundColor3 = WHITE
-	corner(instance, 18)
-	outline(instance, INK, 2)
+	instance.BackgroundColor3 = C.Panel
+	corner(instance, T.PanelRadius)
+	outline(instance, accent or C.PanelLight, T.PanelStroke)
 	return instance
+end
+
+-- Purple "extra fact" call-out with a light bulb.
+local function extraPanel(parent)
+	local frame = box(parent, {
+		Size = UDim2.new(1, 0, 0, 0),
+		AutomaticSize = Enum.AutomaticSize.Y,
+		BackgroundTransparency = 0.8,
+		BackgroundColor3 = C.Purple,
+	})
+	corner(frame, 12)
+	outline(frame, C.Purple, T.PanelStroke)
+	padding(frame, 12, 14)
+	local label = text(frame, "", 15, FONT_BODY, C.White)
+	return frame, label
+end
+
+-- A check or a cross drawn from two rotated bars, so it never depends on a
+-- font having the glyph (Gotham and Bangers render ✕ as a missing box).
+-- Switch it with setMark(holder, bars, "check" | "cross" | nil).
+local MARK_BARS = {
+	-- { centre x, centre y, length, angle } in fractions of the holder
+	check = { { 0.36, 0.6, 0.3, 45 }, { 0.6, 0.5, 0.56, -48 } },
+	cross = { { 0.5, 0.5, 0.62, 45 }, { 0.5, 0.5, 0.62, -45 } },
+}
+
+local function markHolder(parent, size, color, props)
+	local holder = box(parent, { Size = UDim2.fromOffset(size, size) })
+	for key, value in props or {} do
+		holder[key] = value
+	end
+	local thickness = math.max(3, math.floor(size * 0.13))
+	local bars = {}
+	for i = 1, 2 do
+		local bar = box(holder, {
+			AnchorPoint = Vector2.new(0.5, 0.5),
+			BackgroundTransparency = 0,
+			BackgroundColor3 = color,
+		})
+		corner(bar, thickness)
+		bars[i] = bar
+	end
+	holder:SetAttribute("Thickness", thickness)
+	return holder, bars
+end
+
+local function setMark(holder, bars, kind)
+	holder.Visible = kind ~= nil
+	if not kind then
+		return
+	end
+	local thickness = holder:GetAttribute("Thickness")
+	for i, spec in MARK_BARS[kind] do
+		local bar = bars[i]
+		bar.Position = UDim2.fromScale(spec[1], spec[2])
+		bar.Size = UDim2.new(spec[3], thickness, 0, thickness)
+		bar.Rotation = spec[4]
+	end
+end
+
+-- Round badge with a check or a cross.
+local function badge(parent, size)
+	local frame = box(parent, { Name = "Badge", Size = UDim2.fromOffset(size, size), BackgroundTransparency = 0 })
+	corner(frame, size)
+	local holder, bars = markHolder(frame, size, C.White)
+	return frame, { holder = holder, bars = bars }
+end
+
+local function paintBadge(frame, mark, correct)
+	frame.BackgroundColor3 = if correct then C.Green else C.Red
+	setMark(mark.holder, mark.bars, if correct then "check" else "cross")
+end
+
+local function hex(color)
+	return string.format("#%02X%02X%02X", math.floor(color.R * 255 + 0.5), math.floor(color.G * 255 + 0.5), math.floor(color.B * 255 + 0.5))
 end
 
 -- ---------------------------------------------------------------------------
@@ -167,7 +275,8 @@ local screenGui = new("ScreenGui", {
 	Enabled = false,
 }, playerGui)
 
-box(screenGui, { Name = "Backdrop", BackgroundTransparency = 0.45, BackgroundColor3 = Color3.new(0, 0, 0) })
+-- Light enough that the lobby stays visible behind the panel.
+box(screenGui, { Name = "Backdrop", BackgroundTransparency = 0.55, BackgroundColor3 = C.Darkest })
 
 local stage = box(screenGui, {
 	Name = "Stage",
@@ -196,158 +305,188 @@ local function column(name)
 	})
 end
 
--- ---------------------------------------------------------------------------
--- Home
--- ---------------------------------------------------------------------------
-
-local home = column("Home")
-local homeCard = card(home, {
-	AnchorPoint = Vector2.new(0.5, 0.5),
-	Position = UDim2.fromScale(0.5, 0.5),
-	Size = UDim2.fromOffset(600, 0),
-	AutomaticSize = Enum.AutomaticSize.Y,
-})
-padding(homeCard, 28)
-stack(homeCard, 16)
-
-local homeHeader = box(homeCard, { Size = UDim2.new(1, 0, 0, 44) })
-text(homeHeader, "TRIVIA", 38, FONT_BLACK, INK, { Size = UDim2.new(0, 220, 1, 0), AutomaticSize = Enum.AutomaticSize.None, TextYAlignment = Enum.TextYAlignment.Center })
-local coinsLabel = text(homeHeader, "0 coins", 16, FONT_BOLD, INK, {
-	AnchorPoint = Vector2.new(1, 0),
-	Position = UDim2.new(1, -56, 0, 0),
-	Size = UDim2.new(0, 200, 1, 0),
-	AutomaticSize = Enum.AutomaticSize.None,
-	TextXAlignment = Enum.TextXAlignment.Right,
-	TextYAlignment = Enum.TextYAlignment.Center,
-})
-local homeClose = closeButton(homeHeader, UDim2.new(1, -44, 0, 0))
-
-local homeIntro = text(homeCard, "", 17, FONT, MUTED)
-
-local steps = box(homeCard, { Size = UDim2.new(1, 0, 0, 96) })
-stack(steps, 12, true)
-local function step(number, title, subtitle)
-	local tile = box(steps, { Size = UDim2.new(1 / 3, -8, 1, 0) })
-	corner(tile, 12)
-	outline(tile, LINE, 1.5)
-	padding(tile, 12)
-	stack(tile, 2)
-	text(tile, number, 26, FONT_BLACK)
-	local titleLabel = text(tile, title, 14, FONT_BOLD)
-	local subLabel = text(tile, subtitle, 13, FONT, MUTED)
-	return titleLabel, subLabel
-end
-local step1Title = step("1", "", "Random themes")
-step("2", "", "With explanations")
-local step3Title, step3Sub = step("3", "", "")
-
-local rewardRow = box(homeCard, {
-	Size = UDim2.new(1, 0, 0, 0),
-	AutomaticSize = Enum.AutomaticSize.Y,
-	BackgroundTransparency = 0,
-	BackgroundColor3 = SOFT,
-})
-corner(rewardRow, 12)
-padding(rewardRow, 14, 16)
-stack(rewardRow, 14, true)
-local homePips = box(rewardRow, { Size = UDim2.fromOffset(78, 22) })
-stack(homePips, 6, true)
-local homeRewardLabel = text(rewardRow, "", 14, FONT, INK, { Size = UDim2.new(1, -92, 0, 0) })
-
-local homeError = text(homeCard, "", 14, FONT_BOLD, NO_BD, { Visible = false })
-local startButton = button(homeCard, "Start", true, UDim2.new(1, 0, 0, 56))
-startButton.TextSize = 18
-
-local statsRow = box(homeCard, { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y })
-stack(statsRow, 12, true)
-local function stat(caption)
-	local tile = box(statsRow, { Size = UDim2.new(1 / 3, -8, 0, 0), AutomaticSize = Enum.AutomaticSize.Y })
-	stack(tile, 2)
-	text(tile, caption, 12, FONT_BOLD, MUTED)
-	local value = text(tile, "0", 20, FONT_BLACK)
-	return value, tile
-end
-local streakValue, streakTile = stat("DAILY STREAK")
-local streakNote = text(streakTile, "", 12, FONT_BOLD, NOTE)
-local learnedValue = stat("FACTS LEARNED")
-local perfectValue = stat("PERFECT RUNS")
-
 local function makePips(parent, count, diameter)
 	local pips = {}
 	for i = 1, count do
 		local pip = box(parent, {
 			Size = UDim2.fromOffset(diameter, diameter),
 			BackgroundTransparency = 0,
-			BackgroundColor3 = WHITE,
+			BackgroundColor3 = C.Darkest,
 		})
 		corner(pip, diameter)
-		outline(pip, INK, 2)
+		outline(pip, C.Gold, T.PanelStroke)
 		pips[i] = pip
 	end
 	return pips
 end
 
 -- ---------------------------------------------------------------------------
+-- Home
+-- ---------------------------------------------------------------------------
+
+local home = column("Home")
+local homeCard = panel(home, {
+	AnchorPoint = Vector2.new(0.5, 0.5),
+	Position = UDim2.fromScale(0.5, 0.5),
+	Size = UDim2.fromOffset(620, 0),
+	AutomaticSize = Enum.AutomaticSize.Y,
+}, C.Purple)
+padding(homeCard, T.PanelPadding + 4, T.PanelPadding + 4)
+stack(homeCard, T.SectionSpacing)
+
+local homeHeader = box(homeCard, { Size = UDim2.new(1, 0, 0, 48) })
+text(homeHeader, "TRIVIA", 46, FONT_HEADING, C.Gold, {
+	Size = UDim2.new(0, 150, 1, 0),
+	AutomaticSize = Enum.AutomaticSize.None,
+	TextYAlignment = Enum.TextYAlignment.Center,
+})
+local modeChip = text(homeHeader, "SOLO · NO TIMER", 12, FONT_TITLE, C.White, {
+	Position = UDim2.new(0, 128, 0.5, -12),
+	Size = UDim2.fromOffset(0, 24),
+	AutomaticSize = Enum.AutomaticSize.X,
+	TextWrapped = false,
+	TextYAlignment = Enum.TextYAlignment.Center,
+	BackgroundTransparency = 0,
+	BackgroundColor3 = C.Purple,
+})
+corner(modeChip, 12)
+padding(modeChip, 0, 10)
+local coinsLabel = text(homeHeader, "0 coins", 17, FONT_TITLE, C.Gold, {
+	AnchorPoint = Vector2.new(1, 0),
+	Position = UDim2.new(1, -56, 0, 0),
+	Size = UDim2.new(0, 160, 1, 0),
+	AutomaticSize = Enum.AutomaticSize.None,
+	TextXAlignment = Enum.TextXAlignment.Right,
+	TextYAlignment = Enum.TextYAlignment.Center,
+})
+local homeClose = closeButton(homeHeader, UDim2.new(1, -44, 0, 2))
+homeClose.Name = "Close"
+
+local homeIntro = text(homeCard, "", 17, FONT_BODY, C.Muted)
+
+local steps = box(homeCard, { Size = UDim2.new(1, 0, 0, 108) })
+stack(steps, 12, true)
+local function step(number, title, subtitle)
+	local tile = box(steps, { Size = UDim2.new(1 / 3, -8, 1, 0), BackgroundTransparency = 0, BackgroundColor3 = C.PanelLight })
+	corner(tile, 12)
+	padding(tile, 12, 14)
+	stack(tile, 2)
+	text(tile, number, 32, FONT_HEADING, C.Purple)
+	local titleLabel = text(tile, title, 15, FONT_TITLE, C.White)
+	local subLabel = text(tile, subtitle, 13, FONT_BODY, C.Muted)
+	return titleLabel, subLabel
+end
+local step1Title = step("1", "", "Random themes")
+local step2Title = step("2", "", "With explanations")
+local step3Title, step3Sub = step("3", "", "")
+
+local rewardRow = box(homeCard, {
+	Size = UDim2.new(1, 0, 0, 0),
+	AutomaticSize = Enum.AutomaticSize.Y,
+	BackgroundTransparency = 0,
+	BackgroundColor3 = C.Darkest,
+})
+corner(rewardRow, 12)
+padding(rewardRow, 14, 16)
+stack(rewardRow, 6)
+local rewardHeading = text(rewardRow, "DAILY REWARDS USED UP", 30, FONT_HEADING, C.Gold, { Visible = false })
+local rewardLine = box(rewardRow, { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y })
+stack(rewardLine, 14, true)
+local homePips = box(rewardLine, { Size = UDim2.fromOffset(84, 24) })
+stack(homePips, 6, true)
+local homeRewardLabel = text(rewardLine, "", 15, FONT_BODY, C.White, { Size = UDim2.new(1, -98, 0, 0) })
+
+local homeError = text(homeCard, "", 15, FONT_BODY, C.Red, { Visible = false })
+local startButton = button(homeCard, "Start", "go", UDim2.new(1, 0, 0, 56))
+startButton.Name = "Start"
+startButton.TextSize = 22
+
+box(homeCard, { Size = UDim2.new(1, 0, 0, 2), BackgroundTransparency = 0, BackgroundColor3 = C.PanelLight })
+
+local statsRow = box(homeCard, { Size = UDim2.new(1, 0, 0, 0), AutomaticSize = Enum.AutomaticSize.Y })
+stack(statsRow, 12, true).VerticalAlignment = Enum.VerticalAlignment.Top
+local function stat(caption)
+	local tile = box(statsRow, { Size = UDim2.new(1 / 3, -8, 0, 0), AutomaticSize = Enum.AutomaticSize.Y })
+	stack(tile, 2)
+	text(tile, caption, 12, FONT_BODY, C.Muted)
+	local value = text(tile, "0", 24, FONT_TITLE, C.White)
+	return value, tile
+end
+local streakValue, streakTile = stat("DAILY STREAK")
+local streakNote = text(streakTile, "", 12, FONT_BODY, C.Gold)
+local learnedValue = stat("FACTS LEARNED")
+local perfectValue = stat("PERFECT RUNS")
+
+local homePipList = makePips(homePips, 3, 24)
+
+-- ---------------------------------------------------------------------------
 -- Facts
 -- ---------------------------------------------------------------------------
 
 local factScreen = column("Facts")
+factScreen.Position = UDim2.new(0.5, 0, 0, 30)
 
-local factCounter = text(factScreen, "Fact 1 / 10", 15, FONT_BOLD, INK, {
-	Position = UDim2.fromOffset(0, 48),
-	Size = UDim2.fromOffset(110, 44),
+local factCounter = text(factScreen, "FACT 1 / 10", 30, FONT_HEADING, C.White, {
+	Position = UDim2.fromOffset(0, 40),
+	Size = UDim2.fromOffset(140, 44),
 	AutomaticSize = Enum.AutomaticSize.None,
-	TextColor3 = WHITE,
 	TextYAlignment = Enum.TextYAlignment.Center,
 })
-local factBars = box(factScreen, { Position = UDim2.fromOffset(126, 66), Size = UDim2.fromOffset(COLUMN_WIDTH - 126 - 60, 8) })
+local factBars = box(factScreen, { Position = UDim2.fromOffset(152, 58), Size = UDim2.fromOffset(COLUMN_WIDTH - 152 - 64, 8) })
 stack(factBars, 6, true)
-local factQuit = closeButton(factScreen, UDim2.fromOffset(COLUMN_WIDTH - 44, 48))
+local factQuit = closeButton(factScreen, UDim2.fromOffset(COLUMN_WIDTH - 44, 40))
+factQuit.Name = "Close"
 
-local factCard = card(factScreen, { Position = UDim2.fromOffset(0, 112), Size = UDim2.fromOffset(COLUMN_WIDTH, 356) })
+local factCard = panel(factScreen, { Position = UDim2.fromOffset(0, 100), Size = UDim2.fromOffset(COLUMN_WIDTH, 380) }, C.Purple)
 local visual = box(factCard, {
-	Position = UDim2.fromOffset(28, 28),
-	Size = UDim2.fromOffset(320, 300),
+	Position = UDim2.fromOffset(T.PanelPadding, T.PanelPadding),
+	Size = UDim2.fromOffset(320, 380 - T.PanelPadding * 2),
 	BackgroundTransparency = 0,
-	BackgroundColor3 = Color3.fromRGB(230, 230, 226),
+	BackgroundColor3 = C.PanelLight,
 })
-corner(visual, 10)
-outline(visual, Color3.fromRGB(138, 138, 133), 2)
-padding(visual, 16)
-local visualLabel = text(visual, "", 14, FONT_BOLD, MUTED, {
+corner(visual, 12)
+padding(visual, 18)
+local visualLabel = text(visual, "", 14, FONT_BODY, C.Muted, {
 	Size = UDim2.fromScale(1, 1),
 	AutomaticSize = Enum.AutomaticSize.None,
 	TextXAlignment = Enum.TextXAlignment.Center,
 	TextYAlignment = Enum.TextYAlignment.Center,
 })
 
-local factText = box(factCard, { Position = UDim2.fromOffset(376, 28), Size = UDim2.fromOffset(COLUMN_WIDTH - 376 - 28, 300) })
-stack(factText, 14)
-local themeChip = text(factText, "", 12, FONT_BOLD, INK, {
-	Size = UDim2.fromOffset(0, 24),
+local factTextX = T.PanelPadding + 320 + 28
+local factText = box(factCard, {
+	Position = UDim2.fromOffset(factTextX, T.PanelPadding),
+	Size = UDim2.fromOffset(COLUMN_WIDTH - factTextX - T.PanelPadding, 380 - T.PanelPadding * 2),
+})
+stack(factText, T.SectionSpacing)
+local themeChip = text(factText, "", 12, FONT_TITLE, C.White, {
+	Size = UDim2.fromOffset(0, 26),
 	AutomaticSize = Enum.AutomaticSize.X,
 	TextWrapped = false,
 	TextYAlignment = Enum.TextYAlignment.Center,
 	BackgroundTransparency = 0,
-	BackgroundColor3 = WHITE,
+	BackgroundColor3 = C.Purple,
 })
-corner(themeChip, 12)
-outline(themeChip, INK, 1.5)
-padding(themeChip, 0, 10)
-local factHeadline = text(factText, "", 28, FONT_BLACK)
-local factBody = text(factText, "", 17, FONT, Color3.fromRGB(51, 51, 48))
-local factExtra = text(factText, "", 15, FONT, INK, { RichText = true })
+corner(themeChip, 13)
+padding(themeChip, 0, 12)
+local factHeadline = text(factText, "", 28, FONT_TITLE, C.White)
+local factBody = text(factText, "", 17, FONT_BODY, C.Muted)
+local factExtraPanel, factExtra = extraPanel(factText)
 
-local factBack = button(factScreen, "Back", false, UDim2.fromOffset(120, 48), UDim2.fromOffset(0, 488))
-text(factScreen, "Remember these: the quiz is about them.", 14, FONT, WHITE, {
-	Position = UDim2.fromOffset(132, 488),
-	Size = UDim2.fromOffset(364, 48),
+local bottomY = 500
+local factBack = button(factScreen, "Back", "secondary", UDim2.fromOffset(120, T.ButtonHeight), UDim2.fromOffset(0, bottomY))
+text(factScreen, "Remember these: the quiz is about them.", 14, FONT_BODY, C.Muted, {
+	Position = UDim2.fromOffset(132, bottomY),
+	Size = UDim2.fromOffset(330, T.ButtonHeight),
 	AutomaticSize = Enum.AutomaticSize.None,
 	TextXAlignment = Enum.TextXAlignment.Center,
 	TextYAlignment = Enum.TextYAlignment.Center,
 })
-local factSkip = button(factScreen, "Skip to quiz", false, UDim2.fromOffset(160, 48), UDim2.fromOffset(COLUMN_WIDTH - 180 - 12 - 160, 488))
-local factNext = button(factScreen, "Next fact", true, UDim2.fromOffset(180, 48), UDim2.fromOffset(COLUMN_WIDTH - 180, 488))
+local factSkip = button(factScreen, "Skip to quiz", "secondary", UDim2.fromOffset(170, T.ButtonHeight), UDim2.fromOffset(COLUMN_WIDTH - 190 - 12 - 170, bottomY))
+local factNext = button(factScreen, "Next fact", "primary", UDim2.fromOffset(190, T.ButtonHeight), UDim2.fromOffset(COLUMN_WIDTH - 190, bottomY))
+factBack.Name = "Back"
+factSkip.Name = "Skip"
+factNext.Name = "Next"
 
 -- ---------------------------------------------------------------------------
 -- Quiz
@@ -355,113 +494,148 @@ local factNext = button(factScreen, "Next fact", true, UDim2.fromOffset(180, 48)
 
 local quizScreen = column("Quiz")
 
-local quizCounter = text(quizScreen, "Question 1 / 5", 15, FONT_BOLD, WHITE, {
-	Position = UDim2.fromOffset(0, 48),
-	Size = UDim2.fromOffset(150, 44),
+local quizCounter = text(quizScreen, "QUESTION 1 / 5", 30, FONT_HEADING, C.White, {
+	Position = UDim2.fromOffset(0, 40),
+	Size = UDim2.fromOffset(200, 44),
 	AutomaticSize = Enum.AutomaticSize.None,
 	TextYAlignment = Enum.TextYAlignment.Center,
 })
-local quizPips = box(quizScreen, { Position = UDim2.fromOffset(166, 65), Size = UDim2.fromOffset(COLUMN_WIDTH - 166 - 100, 10) })
+local quizPips = box(quizScreen, { Position = UDim2.fromOffset(212, 56), Size = UDim2.fromOffset(COLUMN_WIDTH - 212 - 110, 12) })
 stack(quizPips, 8, true)
-text(quizScreen, "No timer", 13, FONT_BOLD, WHITE, {
-	Position = UDim2.fromOffset(COLUMN_WIDTH - 90, 48),
-	Size = UDim2.fromOffset(90, 44),
+text(quizScreen, "NO TIMER", 13, FONT_BODY, C.Muted, {
+	Position = UDim2.fromOffset(COLUMN_WIDTH - 96, 40),
+	Size = UDim2.fromOffset(96, 44),
 	AutomaticSize = Enum.AutomaticSize.None,
 	TextXAlignment = Enum.TextXAlignment.Right,
 	TextYAlignment = Enum.TextYAlignment.Center,
 })
 
-local statementCard = card(quizScreen, { Position = UDim2.fromOffset(0, 112), Size = UDim2.fromOffset(COLUMN_WIDTH, 150) })
-padding(statementCard, 24, 32)
-local statementLabel = text(statementCard, "", 28, FONT_BLACK, INK, {
+local statementCard = panel(quizScreen, { Position = UDim2.fromOffset(0, 100), Size = UDim2.fromOffset(COLUMN_WIDTH, 150) }, C.Purple)
+padding(statementCard, T.PanelPadding, 36)
+local statementLabel = text(statementCard, "", 28, FONT_TITLE, C.White, {
 	Size = UDim2.fromScale(1, 1),
 	AutomaticSize = Enum.AutomaticSize.None,
 	TextXAlignment = Enum.TextXAlignment.Center,
 	TextYAlignment = Enum.TextYAlignment.Center,
 })
 
+-- TRUE / FALSE are the biggest elements on the screen: they are the game.
+local ANSWER_SIZE = Vector2.new(330, 112)
+local ANSWER_GAP = 24
+local answerMarks = {}
 local function answerButton(label, x)
-	local instance = button(quizScreen, label, false, UDim2.fromOffset(260, 84), UDim2.fromOffset(x, 286))
-	instance.TextSize = 28
-	instance.Font = FONT_BLACK
-	instance:FindFirstChildOfClass("UIStroke").Thickness = 3
+	local instance = button(quizScreen, label, "primary", UDim2.fromOffset(ANSWER_SIZE.X, ANSWER_SIZE.Y), UDim2.fromOffset(x, 272))
+	instance.Font = FONT_HEADING
+	instance.TextSize = 54
+	instance.Name = label
+	local stroke = instance:FindFirstChildOfClass("UIStroke")
+	stroke.Color = C.White
+	stroke.Thickness = 4
+	local holder, bars = markHolder(instance, 40, C.White, {
+		Name = "Mark",
+		AnchorPoint = Vector2.new(1, 0.5),
+		Position = UDim2.new(1, -26, 0.5, 0),
+	})
+	setMark(holder, bars, nil)
+	answerMarks[instance] = { holder = holder, bars = bars }
 	return instance
 end
-local trueButton = answerButton("TRUE", (COLUMN_WIDTH - 544) / 2)
-local falseButton = answerButton("FALSE", (COLUMN_WIDTH - 544) / 2 + 284)
+local answerLeft = (COLUMN_WIDTH - ANSWER_SIZE.X * 2 - ANSWER_GAP) / 2
+local trueButton = answerButton("TRUE", answerLeft)
+local falseButton = answerButton("FALSE", answerLeft + ANSWER_SIZE.X + ANSWER_GAP)
 
-local quizHint = text(quizScreen, "Take your time. Your answer locks after one tap.", 14, FONT, WHITE, {
-	Position = UDim2.fromOffset(0, 400),
+local quizHint = text(quizScreen, "Take your time. Your answer locks after one tap.", 15, FONT_BODY, C.Muted, {
+	Position = UDim2.fromOffset(0, 408),
 	TextXAlignment = Enum.TextXAlignment.Center,
 })
 
-local feedbackPanel = box(quizScreen, {
-	Position = UDim2.fromOffset(0, 394),
-	Size = UDim2.fromOffset(COLUMN_WIDTH, 170),
-	BackgroundTransparency = 0,
+local feedbackPanel = panel(quizScreen, {
+	Name = "Feedback",
+	Position = UDim2.fromOffset(0, 404),
+	Size = UDim2.fromOffset(COLUMN_WIDTH, 0),
+	AutomaticSize = Enum.AutomaticSize.Y,
 	Visible = false,
 })
-corner(feedbackPanel, 16)
-local feedbackStroke = outline(feedbackPanel, OK_BD, 2)
-local feedbackText = box(feedbackPanel, { Position = UDim2.fromOffset(24, 20), Size = UDim2.fromOffset(COLUMN_WIDTH - 48 - 190 - 24, 130) })
+local feedbackStroke = feedbackPanel:FindFirstChildOfClass("UIStroke")
+feedbackStroke.Thickness = 3
+padding(feedbackPanel, 20)
+stack(feedbackPanel, 16, true)
+local feedbackBadge, feedbackMark = badge(feedbackPanel, 48)
+local feedbackText = box(feedbackPanel, {
+	Size = UDim2.fromOffset(COLUMN_WIDTH - 40 - 48 - 16 - 16 - 200, 0),
+	AutomaticSize = Enum.AutomaticSize.Y,
+})
 stack(feedbackText, 8)
-local feedbackTitle = text(feedbackText, "", 20, FONT_BLACK)
-local feedbackWhy = text(feedbackText, "", 16, FONT, INK, { RichText = true })
-local feedbackExtra = text(feedbackText, "", 15, FONT, Color3.fromRGB(51, 51, 48), { RichText = true })
-local feedbackNext = button(feedbackPanel, "Next question", true, UDim2.fromOffset(190, 48), UDim2.new(1, -214, 0.5, -24))
+local feedbackTitle = text(feedbackText, "", 34, FONT_HEADING, C.Green)
+local feedbackAnswer = text(feedbackText, "", 18, FONT_TITLE, C.White)
+local feedbackWhy = text(feedbackText, "", 16, FONT_BODY, C.White)
+local feedbackExtraPanel, feedbackExtra = extraPanel(feedbackText)
+local feedbackNext = button(feedbackPanel, "Next question", "primary", UDim2.fromOffset(200, T.ButtonHeight))
+feedbackNext.Name = "Next"
 
 -- ---------------------------------------------------------------------------
 -- Results
 -- ---------------------------------------------------------------------------
 
 local resultScreen = column("Results")
-local resultCard = card(resultScreen, {
+-- Short enough to clear Roblox's top bar on a 16:9 screen.
+local RESULT_HEIGHT = 572
+local resultCard = panel(resultScreen, {
+	Name = "Card",
 	AnchorPoint = Vector2.new(0.5, 0.5),
 	Position = UDim2.fromScale(0.5, 0.5),
-	Size = UDim2.fromOffset(900, 580),
-})
+	Size = UDim2.fromOffset(900, RESULT_HEIGHT),
+}, C.Purple)
 
-local resultLeft = box(resultCard, { Position = UDim2.fromOffset(32, 32), Size = UDim2.fromOffset(320, 400) })
-stack(resultLeft, 10)
-text(resultLeft, "RESULTS", 14, FONT_BOLD, MUTED)
-local scoreLabel = text(resultLeft, "0 / 5", 60, FONT_BLACK)
-local verdictLabel = text(resultLeft, "", 18, FONT_BOLD)
-local resultMeta = text(resultLeft, "", 14, FONT, MUTED)
+local LEFT_WIDTH = 330
+local resultLeft = box(resultCard, { Position = UDim2.fromOffset(32, 28), Size = UDim2.fromOffset(LEFT_WIDTH, 420) })
+stack(resultLeft, 6)
+text(resultLeft, "RESULTS", 26, FONT_HEADING, C.Muted)
+local scoreLabel = text(resultLeft, "0 / 5", 104, FONT_HEADING, C.White)
+local verdictLabel = text(resultLeft, "", 32, FONT_HEADING, C.White)
+local resultMeta = text(resultLeft, "", 14, FONT_BODY, C.Muted)
+box(resultLeft, { Size = UDim2.new(1, 0, 0, 6) })
 local rewardBox = box(resultLeft, {
 	Size = UDim2.new(1, 0, 0, 0),
 	AutomaticSize = Enum.AutomaticSize.Y,
 	BackgroundTransparency = 0,
-	BackgroundColor3 = SOFT,
+	BackgroundColor3 = C.Darkest,
 })
-corner(rewardBox, 14)
-outline(rewardBox, INK, 2)
+corner(rewardBox, 12)
+local rewardStroke = outline(rewardBox, C.Gold, T.PanelStroke)
 padding(rewardBox, 14, 16)
-stack(rewardBox, 8)
-local rewardTitle = text(rewardBox, "", 22, FONT_BLACK)
-local rewardBody = text(rewardBox, "", 14, FONT)
-local rewardPipRow = box(rewardBox, { Size = UDim2.new(1, 0, 0, 18) })
+stack(rewardBox, 6)
+local rewardTitle = text(rewardBox, "", 44, FONT_HEADING, C.Gold)
+local rewardBody = text(rewardBox, "", 14, FONT_BODY, C.White)
+local rewardPipRow = box(rewardBox, { Size = UDim2.new(1, 0, 0, 20) })
 stack(rewardPipRow, 6, true)
 local resultPips = makePips(rewardPipRow, 3, 18)
-local rewardCount = text(rewardPipRow, "", 13, FONT, INK, { Size = UDim2.fromOffset(180, 18), AutomaticSize = Enum.AutomaticSize.None, TextYAlignment = Enum.TextYAlignment.Center })
+local rewardCount = text(rewardPipRow, "", 13, FONT_BODY, C.Muted, {
+	Size = UDim2.fromOffset(200, 20),
+	AutomaticSize = Enum.AutomaticSize.None,
+	TextYAlignment = Enum.TextYAlignment.Center,
+})
 
-local playAgain = button(resultCard, "Play again (new facts)", true, UDim2.fromOffset(320, 48), UDim2.new(0, 32, 1, -138))
-local backToLobby = button(resultCard, "Back to lobby", false, UDim2.fromOffset(320, 48), UDim2.new(0, 32, 1, -80))
+local playAgain = button(resultCard, "Play again (new facts)", "go", UDim2.fromOffset(LEFT_WIDTH, T.ButtonHeight), UDim2.new(0, 32, 1, -28 - T.ButtonHeight * 2 - 10))
+local backToLobby = button(resultCard, "Back to lobby", "secondary", UDim2.fromOffset(LEFT_WIDTH, T.ButtonHeight), UDim2.new(0, 32, 1, -28 - T.ButtonHeight))
+playAgain.Name = "PlayAgain"
+backToLobby.Name = "BackToLobby"
 
-local reviewTitle = text(resultCard, "", 16, FONT_BOLD, INK, { Position = UDim2.fromOffset(384, 32), Size = UDim2.fromOffset(484, 0) })
+local RIGHT_X = 32 + LEFT_WIDTH + 36
+local RIGHT_WIDTH = 900 - RIGHT_X - 32
+local reviewTitle = text(resultCard, "", 28, FONT_HEADING, C.White, { Position = UDim2.fromOffset(RIGHT_X, 28), Size = UDim2.fromOffset(RIGHT_WIDTH, 0) })
 local reviewList = new("ScrollingFrame", {
 	BackgroundTransparency = 1,
-	Position = UDim2.fromOffset(384, 64),
-	Size = UDim2.fromOffset(484, 484),
+	Position = UDim2.fromOffset(RIGHT_X, 72),
+	Size = UDim2.fromOffset(RIGHT_WIDTH, RESULT_HEIGHT - 72 - 28),
 	CanvasSize = UDim2.new(),
 	AutomaticCanvasSize = Enum.AutomaticSize.Y,
-	ScrollBarThickness = 6,
-	ScrollBarImageColor3 = LINE,
+	ScrollBarThickness = 4,
+	ScrollBarImageColor3 = C.Silver,
 }, resultCard)
 stack(reviewList, 10)
 -- Room for the row outlines, which the scrolling frame would otherwise clip.
 new("UIPadding", { PaddingTop = UDim.new(0, 2), PaddingLeft = UDim.new(0, 2) }, reviewList)
-
-local homePipList = makePips(homePips, 3, 22)
 
 -- ---------------------------------------------------------------------------
 -- State
@@ -500,7 +674,7 @@ end
 
 local function paintPips(pips, used)
 	for i, pip in pips do
-		pip.BackgroundColor3 = if i <= used then INK else WHITE
+		pip.BackgroundColor3 = if i <= used then C.Gold else C.Darkest
 	end
 end
 
@@ -514,20 +688,22 @@ local function renderHome()
 	local capped = s.rewardsUsed >= s.dailyLimit
 	local perRun = s.rewardCoins + s.streakBonus
 
-	coinsLabel.Text = `{s.coins} coins`
-	homeIntro.Text = `Learn {s.factsPerRun} random facts, then answer {s.questionsPerRun} True or False questions about them. No timer.`
+	coinsLabel.Text = `{s.coins} COINS`
+	homeIntro.Text = `Learn {s.factsPerRun} random facts, then answer {s.questionsPerRun} True or False questions about them.`
 	step1Title.Text = `Read {s.factsPerRun} facts`
+	step2Title.Text = `Answer {s.questionsPerRun} T/F`
 	step3Title.Text = `{s.questionsPerRun}/{s.questionsPerRun} = +{s.rewardCoins} coins`
 	step3Sub.Text = `Max {s.dailyLimit} a day + streak bonus`
 
 	paintPips(homePipList, s.rewardsUsed)
+	rewardHeading.Visible = capped
 	if capped then
 		local left = s.nextResetAt - Workspace:GetServerTimeNow()
-		homeRewardLabel.Text = `Daily rewards used up. You can still play for fun. Resets at 00:00 UTC (in {formatDuration(left)}).`
+		homeRewardLabel.Text = `You can still play for fun. Rewards reset at 00:00 UTC (in {formatDuration(left)}).`
 		startButton.Text = "Play for fun"
 	else
 		local bonusText = if s.streakBonus > 0 then ` (incl. +{s.streakBonus} streak bonus)` else ""
-		homeRewardLabel.Text = `{s.dailyLimit - s.rewardsUsed} of {s.dailyLimit} rewards left today. Each perfect run = +{perRun} coins{bonusText}.`
+		homeRewardLabel.Text = `{s.dailyLimit - s.rewardsUsed} of {s.dailyLimit} rewards left today. Each perfect run = <font color="{hex(C.Gold)}">+{perRun} coins</font>{bonusText}.`
 		startButton.Text = "Start"
 	end
 
@@ -551,19 +727,21 @@ local function renderFact()
 	end
 	local total = #run.facts
 	local entry = run.facts[factIndex]
-	factCounter.Text = `Fact {factIndex} / {total}`
+	factCounter.Text = `FACT {factIndex} / {total}`
 	for i, bar in factBarList do
-		bar.BackgroundColor3 = if i <= factIndex then INK else BAR_OFF
+		bar.BackgroundColor3 = if i <= factIndex then C.Purple else C.PanelLight
 	end
 	themeChip.Text = string.upper(entry.theme)
 	factHeadline.Text = entry.headline
 	factBody.Text = entry.body
-	factExtra.Text = if entry.extra ~= "" then `<b>Did you know?</b> {entry.extra}` else ""
-	factExtra.Visible = entry.extra ~= ""
-	visualLabel.Text = `Visual: {entry.visual}`
+	factExtra.Text = if entry.extra ~= "" then `💡 <b>Did you know?</b> {entry.extra}` else ""
+	factExtraPanel.Visible = entry.extra ~= ""
+	visualLabel.Text = `Illustration:\n{entry.visual}`
 	factBack.Visible = factIndex > 1
 	factSkip.Visible = factIndex < total
-	factNext.Text = if factIndex < total then "Next fact" else "Start quiz"
+	local last = factIndex >= total
+	factNext.Text = if last then "Start quiz" else "Next fact"
+	setButtonKind(factNext, if last then "go" else "primary")
 end
 
 local function buildFactBars(count)
@@ -575,7 +753,7 @@ local function buildFactBars(count)
 		local bar = box(factBars, {
 			Size = UDim2.new(1 / count, -6, 1, 0),
 			BackgroundTransparency = 0,
-			BackgroundColor3 = BAR_OFF,
+			BackgroundColor3 = C.PanelLight,
 		})
 		corner(bar, 4)
 		factBarList[i] = bar
@@ -591,28 +769,40 @@ local function buildQuizPips(count)
 		local pip = box(quizPips, {
 			Size = UDim2.new(1 / count, -8, 1, 0),
 			BackgroundTransparency = 0,
-			BackgroundColor3 = WHITE,
+			BackgroundColor3 = C.PanelLight,
 		})
-		corner(pip, 5)
-		outline(pip, LINE, 2)
+		corner(pip, 6)
+		outline(pip, C.White, T.PanelStroke)
 		quizPipList[i] = pip
 	end
 end
 
-local function paintAnswer(buttonInstance, value, answered)
+-- Before answering TRUE is green and FALSE red. After answering, colour
+-- means right or wrong: the correct answer turns green with a check, a wrong
+-- pick stays red with a cross, and the other button fades out.
+local function paintAnswer(buttonInstance, value, answered, pending)
 	local stroke = buttonInstance:FindFirstChildOfClass("UIStroke")
+	local mark = answerMarks[buttonInstance]
 	if not answered then
-		buttonInstance.BackgroundColor3 = WHITE
-		stroke.Color = INK
+		buttonInstance.BackgroundColor3 = if value then C.Green else C.Red
+		buttonInstance.TextColor3 = C.White
+		stroke.Enabled = pending == value
+		setMark(mark.holder, mark.bars, nil)
 	elseif value == answered.answer then
-		buttonInstance.BackgroundColor3 = OK_BG
-		stroke.Color = OK_BD
+		buttonInstance.BackgroundColor3 = C.Green
+		buttonInstance.TextColor3 = C.White
+		stroke.Enabled = true
+		setMark(mark.holder, mark.bars, "check")
 	elseif value == answered.chosen then
-		buttonInstance.BackgroundColor3 = NO_BG
-		stroke.Color = NO_BD
+		buttonInstance.BackgroundColor3 = C.Red
+		buttonInstance.TextColor3 = C.White
+		stroke.Enabled = false
+		setMark(mark.holder, mark.bars, "cross")
 	else
-		buttonInstance.BackgroundColor3 = SOFT
-		stroke.Color = LINE
+		buttonInstance.BackgroundColor3 = C.PanelLight
+		buttonInstance.TextColor3 = C.Muted
+		stroke.Enabled = false
+		setMark(mark.holder, mark.bars, nil)
 	end
 end
 
@@ -624,54 +814,61 @@ local function renderQuiz()
 	end
 	local total = #run.questions
 	local fb = feedback[questionIndex]
-	quizCounter.Text = `Question {questionIndex} / {total}`
+	quizCounter.Text = `QUESTION {questionIndex} / {total}`
 	statementLabel.Text = run.questions[questionIndex].statement
 
 	for i, pip in quizPipList do
 		local stroke = pip:FindFirstChildOfClass("UIStroke")
 		local entry = feedback[i]
 		if entry then
-			local color = if entry.correct then OK_BD else NO_BD
-			pip.BackgroundColor3 = color
-			stroke.Color = color
+			pip.BackgroundColor3 = if entry.correct then C.Green else C.Red
+			stroke.Enabled = false
 		else
-			pip.BackgroundColor3 = WHITE
-			stroke.Color = if i == questionIndex then INK else LINE
+			pip.BackgroundColor3 = C.PanelLight
+			stroke.Enabled = i == questionIndex
 		end
 	end
 
 	local answered = fb and { answer = fb.answer, chosen = fb.chosen }
-	paintAnswer(trueButton, true, answered)
-	paintAnswer(falseButton, false, answered)
-	trueButton.AutoButtonColor = not fb and not pendingAnswer
+	paintAnswer(trueButton, true, answered, pendingAnswer)
+	paintAnswer(falseButton, false, answered, pendingAnswer)
+	trueButton.AutoButtonColor = not fb and pendingAnswer == nil
 	falseButton.AutoButtonColor = trueButton.AutoButtonColor
 
 	feedbackPanel.Visible = fb ~= nil
 	quizHint.Visible = fb == nil
 	if fb then
-		feedbackPanel.BackgroundColor3 = if fb.correct then OK_BG else NO_BG
-		feedbackStroke.Color = if fb.correct then OK_BD else NO_BD
-		feedbackTitle.Text = if fb.correct then "Correct!" else `Not quite. The answer is {if fb.answer then "TRUE" else "FALSE"}.`
+		local tone = if fb.correct then C.Green else C.Red
+		feedbackStroke.Color = tone
+		paintBadge(feedbackBadge, feedbackMark, fb.correct)
+		feedbackTitle.Text = if fb.correct then "CORRECT!" else "NOT QUITE"
+		feedbackTitle.TextColor3 = tone
+		feedbackAnswer.Text = `The answer is {if fb.answer then "TRUE" else "FALSE"}.`
+		feedbackAnswer.Visible = not fb.correct
 		feedbackWhy.Text = `<b>Why:</b> {fb.why}`
-		feedbackExtra.Text = if fb.extra ~= "" then `<b>Extra fact:</b> {fb.extra}` else ""
-		feedbackExtra.Visible = fb.extra ~= ""
-		feedbackNext.Text = if questionIndex < total then "Next question" else "See results"
+		feedbackExtra.Text = if fb.extra ~= "" then `💡 <b>Extra fact:</b> {fb.extra}` else ""
+		feedbackExtraPanel.Visible = fb.extra ~= ""
+		local last = questionIndex >= total
+		feedbackNext.Text = if last then "See results" else "Next question"
+		setButtonKind(feedbackNext, if last then "go" else "primary")
 	end
 end
 
 local function reviewRow(entry)
+	local tone = if entry.correct then C.Green else C.Red
 	local row = box(reviewList, {
 		Size = UDim2.new(1, -10, 0, 0),
 		AutomaticSize = Enum.AutomaticSize.Y,
 		BackgroundTransparency = 0,
-		BackgroundColor3 = if entry.correct then OK_BG else NO_BG,
+		BackgroundColor3 = C.PanelLight,
 	})
 	corner(row, 12)
-	outline(row, if entry.correct then OK_BD else NO_BD, 1.5)
+	outline(row, tone, T.PanelStroke)
 	padding(row, 10, 14)
 	stack(row, 4)
-	text(row, `{if entry.correct then "Correct" else "Wrong"} · {entry.statement}`, 14, FONT_BOLD)
-	text(row, `Answer: <b>{if entry.answer then "TRUE" else "FALSE"}</b>. {entry.why}`, 13, FONT, Color3.fromRGB(51, 51, 48), { RichText = true })
+	local mark = if entry.correct then "CORRECT" else "WRONG"
+	text(row, `<font color="{hex(tone)}">{mark}</font> · {entry.statement}`, 14, FONT_TITLE, C.White)
+	text(row, `Answer: <b>{if entry.answer then "TRUE" else "FALSE"}</b>. {entry.why}`, 13, FONT_BODY, C.Muted)
 end
 
 local function renderResults()
@@ -683,25 +880,30 @@ local function renderResults()
 	status = s
 
 	scoreLabel.Text = `{r.score} / {r.total}`
-	verdictLabel.Text = if r.perfect then "Perfect run!" elseif r.score >= 3 then "Nice try!" else "Keep exploring!"
+	scoreLabel.TextColor3 = if r.perfect then C.Gold else C.White
+	verdictLabel.Text = if r.perfect then "PERFECT RUN!" elseif r.score >= 3 then "NICE TRY!" else "KEEP EXPLORING!"
+	verdictLabel.TextColor3 = if r.perfect then C.Gold else C.White
 	resultMeta.Text = `Facts seen this run: {r.factsSeen} / {r.factsTotal}\nDaily streak: {s.streak} {if s.streak == 1 then "day" else "days"}`
 
-	if r.coinsAwarded > 0 then
-		rewardBox.BackgroundColor3 = OK_BG
-		rewardTitle.Text = `+{r.coinsAwarded} coins`
+	local earned = r.coinsAwarded > 0
+	rewardBox.BackgroundColor3 = if earned then C.Darkest else C.PanelLight
+	rewardStroke.Enabled = earned
+	rewardTitle.Font = if earned then FONT_HEADING else FONT_TITLE
+	rewardTitle.TextSize = if earned then 44 else 20
+	rewardTitle.TextColor3 = if earned then C.Gold else C.White
+	rewardBody.TextColor3 = if earned then C.White else C.Muted
+	if earned then
+		rewardTitle.Text = `+{r.coinsAwarded} COINS`
 		rewardBody.Text = if r.streakBonus > 0
 			then `Perfect run! {r.baseCoins} coins + {r.streakBonus} streak bonus.`
 			else "Perfect run! Reward added to your balance."
 	elseif r.rewardCapped then
-		rewardBox.BackgroundColor3 = SOFT
 		rewardTitle.Text = "Perfect, no coins"
 		rewardBody.Text = `You already used all {s.dailyLimit} rewards today. Rewards reset at 00:00 UTC.`
 	elseif s.rewardsUsed >= s.dailyLimit then
-		rewardBox.BackgroundColor3 = SOFT
 		rewardTitle.Text = "No coins this time"
 		rewardBody.Text = "Today's rewards are used up. Keep playing for fun; rewards reset at 00:00 UTC."
 	else
-		rewardBox.BackgroundColor3 = SOFT
 		rewardTitle.Text = "No coins this time"
 		rewardBody.Text = `Get all {r.total} right to earn {s.rewardCoins + s.streakBonus} coins. Missed runs don't use a daily reward.`
 	end
@@ -713,7 +915,7 @@ local function renderResults()
 			child:Destroy()
 		end
 	end
-	reviewTitle.Text = if r.perfect then "All correct. Quick recap:" else "Review your mistakes"
+	reviewTitle.Text = if r.perfect then "ALL CORRECT · QUICK RECAP" else "REVIEW YOUR MISTAKES"
 	for _, entry in r.review do
 		if r.perfect or not entry.correct then
 			reviewRow(entry)
