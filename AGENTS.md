@@ -73,6 +73,25 @@ Aturan:
 - Akhiri task dengan commit berpesan jelas agar session lain punya titik
   sinkron. Jangan commit artefak build kecuali user meminta.
 
+## Efisiensi eksplorasi dan command
+
+- Mulai dari pencarian spesifik pada simbol/file yang disebut user; baca hanya
+  target dan caller/config langsung yang perlu untuk memahami dampak perubahan.
+  Perluas pencarian hanya jika ada dependency atau perilaku yang belum jelas.
+- Gabungkan pemeriksaan read-only yang independen dalam satu batch. Jangan
+  mengulang grep, read, status, atau inspeksi yang sama kecuali hasil baru
+  menunjukkan perlu ditindaklanjuti.
+- Buat satu perubahan terkoordinasi, lalu jalankan validasi yang relevan saja:
+  `rojo build` untuk validasi project/build, dan Studio untuk perilaku/runtime
+  atau tampilan. Hindari mengulang dua validasi yang sudah lulus tanpa ada
+  perubahan kode setelahnya.
+- Untuk tes Studio, gunakan satu sesi playtest pada instance yang sudah
+  terhubung; gabungkan inspeksi dan skenario uji dalam sedikit mungkin
+  `execute_luau`, cek Output, lalu selalu hentikan playtest.
+- Jangan menjalankan command luas atau membaca seluruh file bila pencarian
+  simbol dan potongan baris terkait sudah cukup. Jangan membuat artefak build
+  di repo kecuali diminta.
+
 ## Commit
 
 - Jangan pernah commit tanpa persetujuan user.

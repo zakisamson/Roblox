@@ -23,8 +23,12 @@ local GameConfig = require(script.Parent.GameConfig)
 
 local ModeConfig = {}
 
-ModeConfig.Order = { "BattleGround", "CasualStage", "RankedRace" }
-ModeConfig.Default = "BattleGround"
+ModeConfig.Order = {
+	-- "BattleGround", -- temporarily hidden from the lobby
+	"CasualStage",
+	"RankedRace",
+}
+ModeConfig.Default = "CasualStage"
 
 -- Old ids kept only for save-data / analytics compatibility. Gameplay and
 -- networking must always use the canonical ModeId above.
@@ -47,7 +51,7 @@ ModeConfig.Modes = {
 		ranked = false,
 
 		queue = {
-			Enabled = true,
+			Enabled = false, -- temporarily disabled; restore when Battle Ground returns
 			MinPlayers = 8, -- proposed default; confirm with playtesting
 			MaxPlayers = 20, -- MVP target
 			QueueCountdownSeconds = 15,
