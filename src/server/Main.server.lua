@@ -6,7 +6,7 @@
 
 	Startup order matters:
 	1. create RemoteEvents
-	2. build the map (including mode platforms) before queue detection starts
+	2. find the saved map (including mode platforms) before queue detection starts
 	3. require services
 	4. start the lobby queue engine
 	5. start match snapshots and the dispatch loop
@@ -24,7 +24,7 @@ local Net = require(ReplicatedStorage.Shared.Net)
 Net.setup()
 
 local MapBuilder = require(script.Parent.MapBuilder)
-MapBuilder.Build()
+MapBuilder.Bind()
 
 local LobbyService = require(script.Parent.Services.LobbyService)
 local MatchService = require(script.Parent.Services.MatchService)
@@ -126,8 +126,8 @@ end)
 -- Start
 -- ---------------------------------------------------------------------------
 
--- The lobby queue needs the mode platforms built first, so it starts after
--- MapBuilder.Build() above.
+-- The lobby queue needs the mode platforms found first, so it starts after
+-- MapBuilder.Bind() above.
 LobbyService.Start()
 
 MatchService.Start()

@@ -958,7 +958,7 @@ function LobbyService.Start()
 	Players.PlayerAdded:Connect(bindPlayer)
 	Players.PlayerRemoving:Connect(LobbyService.HandlePlayerRemoving)
 
-	-- The sign boards only exist after MapBuilder.Build(); refresh once so
+	-- The sign boards are found by MapBuilder.Bind(); refresh once so
 	-- they show 0 / max before the first score change.
 	refreshSigns()
 

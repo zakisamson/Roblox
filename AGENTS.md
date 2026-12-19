@@ -35,12 +35,16 @@ tersinkron.
   - `src/shared` → `ReplicatedStorage.Shared`
   - `src/server` → `ServerScriptService.Server`
   - `src/client` → `StarterPlayer.StarterPlayerScripts`
-  - `src/maps/*.rbxmx` → `Workspace.RankedRaceMaps`
+- Aset fisik (lobby, platform mode, pad Trivia, arena, peta Ranked Race) disimpan
+  di place, **bukan** di repo dan tidak dikelola Rojo. User memindah/mengubahnya
+  di editor Studio lalu save/publish; kode hanya mencarinya (lihat
+  `src/server/MapBuilder.lua`: tag `LobbySpawn`, `ArenaSpawn`, `ModeZone` +
+  atribut `ModeId`, `TriviaZone`, `SniperBarrel`, part `Sign_<ModeId>`).
 - Sinkronisasi normal: `rojo serve`, lalu user connect lewat plugin Rojo di
   Studio-nya. **Jangan** rebuild lalu buka file `.rbxlx` sebagai gantinya.
 - Build file place (hanya jika diminta / untuk validasi CI):
   - `rojo build default.project.json -o TrueOrFalse.rbxlx`
-  - `python build.py` (menghasilkan `TrueOrFalse.rbxlx` + `src/maps/*.rbxmx`)
+  - `python build.py` (menghasilkan `TrueOrFalse.rbxlx`, isinya script saja)
 - `TrueOrFalse.rbxlx` adalah artefak hasil build dan ikut ter-track di git;
   jangan commit kalau user tidak minta.
 
@@ -100,7 +104,7 @@ Aturan:
 - Saat user menyetujui: `git status` dulu, stage path eksplisit
   (`git add <file>`), jangan `git add -A` / `git add .`.
 - Jangan stage/commit perubahan milik session lain atau artefak build
-  (`TrueOrFalse.rbxlx`, `src/maps/*.rbxmx`).
+  (`TrueOrFalse.rbxlx`).
 - Pesan: `<area>: <ringkasan imperatif>`.
 - Push hanya kalau user bilang push.
 - Checkpoint (sebelum refactor besar / ganti branch) boleh tanpa verifikasi;
@@ -113,6 +117,9 @@ Aturan:
   match, reward) hanya di `src/server`.
 - Client hanya mengirim input/intent dan merender state dari server.
 - Pakai `--!strict` bila file sudah memakainya; ikuti gaya file sekitarnya.
+- Jangan membangun aset fisik dari kode (posisi/ukuran part hardcode). Buat
+  atau ubah asetnya di place lewat Studio, beri tag/atribut, lalu kode
+  mencarinya. Perubahan di Edit harus di-save/publish oleh user.
 - Konfigurasi gameplay ada di `src/shared` (mis. `GameConfig`,
   `ModeConfig`, `RankedRaceConfig`), bukan hardcode di service.
 - `GameConfig.DevMode = true` untuk testing (minimum pemain 1, countdown

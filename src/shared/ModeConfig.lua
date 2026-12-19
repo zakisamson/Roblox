@@ -102,25 +102,10 @@ ModeConfig.Modes = {
 
 --[[
 	Server-facing aliases. The lobby/queue layer reads flat fields
-	(`enabled`, `maxPlayers`, countdown names, `platform`) while gameplay
+	(`enabled`, `maxPlayers`, countdown names) while gameplay
 	reads the canonical nested `queue` table. Keeping both in one module makes
 	configuration a single edit point (SDD §6).
 ]]
-local PLATFORM_LAYOUT: { [string]: { position: Vector3, size: Vector3 } } = {
-	BattleGround = {
-		position = Vector3.new(-26, 0, 366),
-		size = Vector3.new(20, 0.8, 20),
-	},
-	CasualStage = {
-		position = Vector3.new(0, 0, 366),
-		size = Vector3.new(20, 0.8, 20),
-	},
-	RankedRace = {
-		position = Vector3.new(26, 0, 366),
-		size = Vector3.new(20, 0.8, 20),
-	},
-}
-
 local modesTable = ModeConfig.Modes :: any
 for modeId, mode in pairs(modesTable) do
 	local queue = mode.queue
@@ -129,7 +114,6 @@ for modeId, mode in pairs(modesTable) do
 	mode.maxPlayers = queue.MaxPlayers
 	mode.queueCountdown = queue.QueueCountdownSeconds
 	mode.fullQueueCountdown = queue.FullQueueCountdownSeconds
-	mode.platform = PLATFORM_LAYOUT[modeId]
 end
 
 -- Resolves a raw id (canonical or legacy) to a canonical ModeId, or nil.

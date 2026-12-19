@@ -9,18 +9,6 @@
       },
       "Terrain": {
         "$className": "Terrain"
-      },
-      "RankedRaceMaps": {
-        "$className": "Folder",
-        "StraightTrack": {
-          "$path": "src/maps/StraightTrack.rbxmx"
-        },
-        "SpiralingTower": {
-          "$path": "src/maps/SpiralingTower.rbxmx"
-        }
-      },
-      "TriviaPad": {
-        "$path": "src/maps/TriviaPad.rbxmx"
       }
     },
     "Lighting": {

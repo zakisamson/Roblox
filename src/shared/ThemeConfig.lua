@@ -5,8 +5,8 @@
 	theme-specific instance names directly; it uses CollectionService tags
 	("ArenaSpawn", "LobbySpawn", "SniperBarrel", "SniperTower").
 
-	The MVP map is generated procedurally by ServerScriptService/MapBuilder,
-	so these entries only describe palette and naming for the current theme.
+	The map is saved in the place (Workspace.Map) and edited in Studio;
+	MapBuilder only looks it up. These entries describe palette and naming.
 ]]
 
 local ThemeConfig = {
