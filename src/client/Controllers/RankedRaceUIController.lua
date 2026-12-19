@@ -1749,16 +1749,37 @@ function RankedRaceUIController.ShowResults(payload)
 	end
 end
 
+-- The server sends a reason code; players see a plain sentence instead.
+local POWERUP_REJECT_MESSAGES = {
+	NO_ELIGIBLE_OPPONENTS = "No opponents left to hit right now.",
+	GLOBAL_COOLDOWN = "Global Debuff is cooling down. Try again soon.",
+	NO_GLOBAL_CHARGES = "No Global Debuffs left on this server.",
+	GLOBAL_UNAVAILABLE = "Global Debuff can't be used right now.",
+	TARGET_NOT_FOUND = "That racer is no longer in the race.",
+	TARGET_NOT_ELIGIBLE = "That racer can't be targeted right now.",
+	CANNOT_TARGET_SELF = "You can't target yourself.",
+	TARGET_EFFECT_QUEUE_FULL = "That racer already has too many debuffs waiting.",
+	INVALID_TARGET = "Pick a racer to target first.",
+	DATA_NOT_READY = "Your data is still loading. Try again in a moment.",
+	PURCHASE_UNAVAILABLE = "Purchases aren't available right now.",
+	DUPLICATE_REQUEST = "Already sent. Hang on a second.",
+	UNKNOWN_POWERUP = "That power-up isn't available.",
+}
+
+local function powerupRejectMessage(reason: any): string
+	return POWERUP_REJECT_MESSAGES[reason] or "This power-up can't be used right now."
+end
+
 function RankedRaceUIController.ShowToast(payload)
 	if not built or type(payload) ~= "table" then
 		return
 	end
 	if payload.kind == "PowerupRejected" then
 		local token = prepareFeedback()
-		feedbackTitle.Text = "POWER-UP REJECTED"
+		feedbackTitle.Text = "CAN'T USE POWER-UP"
 		feedbackTitle.TextColor3 = COLORS.Red
-		feedbackSub.Text = tostring(payload.reason or "Unavailable")
-		task.delay(1.6, function()
+		feedbackSub.Text = powerupRejectMessage(payload.reason)
+		task.delay(2.2, function()
 			if token == feedbackToken then
 				dismissFeedback()
 			end
