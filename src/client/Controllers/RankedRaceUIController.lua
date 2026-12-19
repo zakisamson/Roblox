@@ -12,12 +12,28 @@ local TweenService = game:GetService("TweenService")
 local UserInputService = game:GetService("UserInputService")
 
 local localPlayer = Players.LocalPlayer
+local FinishStickers = require(ReplicatedStorage.Shared.FinishStickers)
+local RankedRaceConfig = require(ReplicatedStorage.Shared.RankedRaceConfig)
+local RankedRaceMath = require(ReplicatedStorage.Shared.RankedRaceMath)
+
+-- Display only: the server applies the penalty; these just mirror shared config.
+local LATE_PENALTY = RankedRaceConfig.Movement.WrongLate
+local LATE_PENALTY_START = RankedRaceConfig.Movement.LatePenaltyStart
 
 local RankedRaceUIController = {}
 
 -- Layout reference: docs/TRIVIA_RACE_UI_REQUIREMENTS.md (1672 x 941 canvas).
 local CANVAS_WIDTH = 1672
 local CANVAS_HEIGHT = 941
+local RACE_FLAG_IMAGE = "rbxassetid://112176941723121"
+local TIMER_ICON_IMAGE = "rbxassetid://140572338399911"
+local ANSWER_CHECK_IMAGE = "rbxassetid://98492605232652"
+local ANSWER_CLOSE_IMAGE = "rbxassetid://77029723737555"
+local RANK_MEDAL_IMAGES = {
+	[1] = "rbxassetid://107761260607007",
+	[2] = "rbxassetid://137088645906959",
+	[3] = "rbxassetid://114573478277344",
+}
 local TOPBAR_RIGHT_EDGE = 225
 local TOP_WIDGET_WIDTH = 230
 local TOPBAR_FALLBACK_Y = 0
@@ -31,6 +47,8 @@ local DEFAULT_FINISH = 25
 local STAGE_SLOT_COUNT = 25
 local QUESTION_TIMER_GROUP_WIDTH = 811
 local QUESTION_TIMER_GROUP_HEIGHT = 280
+local QUESTION_PANEL_X = 170
+local QUESTION_PANEL_WIDTH = 641
 
 local COLORS = {
 	Panel = Color3.fromRGB(25, 31, 47),
@@ -45,6 +63,7 @@ local COLORS = {
 	Bone = Color3.fromRGB(245, 240, 224),
 	Green = Color3.fromRGB(17, 200, 46),
 	Red = Color3.fromRGB(226, 31, 40),
+	Danger = Color3.fromRGB(255, 92, 92),
 	Blue = Color3.fromRGB(20, 111, 245),
 	Purple = Color3.fromRGB(126, 35, 223),
 	Orange = Color3.fromRGB(222, 111, 17),
@@ -105,12 +124,13 @@ local questionTimerGroup
 local questionPanel
 local categoryLabel
 local escapeLabel
+local penaltyLabel
 local statementLabel
 local trueButton
 local falseButton
 local trueButtonStroke
 local falseButtonStroke
-local answerIconBars = {}
+local answerIcons = {}
 
 local feedbackPanel
 local feedbackTitle
@@ -127,6 +147,9 @@ local resultsBanner
 local resultsTitle
 local resultsWinner
 local resultsCountdown
+local resultsSticker
+local resultsStickerScale
+local resultsMedal
 
 local answerHandler = nil
 local powerupHandler = nil
@@ -157,6 +180,7 @@ local function stroke(instance, color, thickness)
 	value.Thickness = thickness or 1
 	value.Transparency = 0.2
 	value.Parent = instance
+	return value
 end
 
 -- Contextual stroke on a text object outlines the glyphs, not the frame.
@@ -340,6 +364,11 @@ local function renderStages()
 			slot.text.Text = tostring(item)
 			slot.text.TextColor3 = if state == "Crumbled" then COLORS.Muted else COLORS.Text
 			slot.pointer.Visible = item == localPosition
+
+			-- Questions answered from these positions cost -2 when wrong (the finish itself asks none).
+			local inPenaltyZone = item >= LATE_PENALTY_START and item < finishPosition
+			slot.dangerStroke.Enabled = inPenaltyZone
+			slot.dangerTag.Visible = inPenaltyZone
 		end
 	end
 end
@@ -371,10 +400,23 @@ local function makeTopBar()
 	corner(header, 12)
 	stroke(header, COLORS.Dark, 4)
 
+	local flagIcon = Instance.new("ImageLabel")
+	flagIcon.Name = "RaceFlag"
+	flagIcon.BackgroundTransparency = 1
+	flagIcon.BorderSizePixel = 0
+	flagIcon.Image = RACE_FLAG_IMAGE
+	flagIcon.ImageColor3 = Color3.new(1, 1, 1)
+	flagIcon.ScaleType = Enum.ScaleType.Fit
+	flagIcon.AnchorPoint = Vector2.new(0, 0.5)
+	flagIcon.Position = UDim2.new(0, 12, 0.5, 0)
+	flagIcon.Size = UDim2.fromOffset(28, 28)
+	flagIcon.ZIndex = header.ZIndex + 1
+	flagIcon.Parent = header
+
 	local title = label(header, "Title", "RANKED RACE", 30, COLORS.Text, "h1")
-	title.Size = UDim2.new(1, -24, 1, 0)
-	title.Position = UDim2.new(0, 12, 0, 0)
-	title.TextXAlignment = Enum.TextXAlignment.Center
+	title.Size = UDim2.new(1, -58, 1, 0)
+	title.Position = UDim2.new(0, 46, 0, 0)
+	title.TextXAlignment = Enum.TextXAlignment.Left
 	title.TextScaled = true
 	sizeLimit(title, 14, 30)
 	textStroke(title, COLORS.Dark, 3)
@@ -457,7 +499,30 @@ local function makeStageStrip()
 		local pointer = part(cell, COLORS.Text, UDim2.new(0.5, 0, 1, 8), UDim2.fromOffset(12, 12), 45, false)
 		pointer.Visible = false
 
-		stageSlots[index] = { cell = cell, text = text, pointer = pointer }
+		-- Late penalty zone (wrong answer = -2): red outline plus a "-2" tag.
+		local dangerStroke = stroke(cell, COLORS.Red, 2.5)
+		dangerStroke.Enabled = false
+
+		local dangerTag = frame(cell, "PenaltyTag", COLORS.Red, 0)
+		dangerTag.AnchorPoint = Vector2.new(0.5, 0.5)
+		dangerTag.Position = UDim2.new(1, -3, 0, 1)
+		dangerTag.Size = UDim2.fromOffset(22, 14)
+		dangerTag.ZIndex = cell.ZIndex + 2
+		dangerTag.Visible = false
+		corner(dangerTag, 7)
+		stroke(dangerTag, COLORS.Dark, 1.5)
+		local dangerText = label(dangerTag, "Text", tostring(LATE_PENALTY), 11, COLORS.Text, "h2")
+		dangerText.Size = UDim2.fromScale(1, 1)
+		dangerText.TextXAlignment = Enum.TextXAlignment.Center
+		dangerText.ZIndex = dangerTag.ZIndex + 1
+
+		stageSlots[index] = {
+			cell = cell,
+			text = text,
+			pointer = pointer,
+			dangerStroke = dangerStroke,
+			dangerTag = dangerTag,
+		}
 	end
 
 	noticeLabel = label(root, "Notice", "", 14, COLORS.Muted)
@@ -676,7 +741,11 @@ end
 local function makeQuestionTimerGroup()
 	questionTimerGroup = frame(root, "QuestionTimerGroup", COLORS.Panel, 1)
 	questionTimerGroup.BackgroundTransparency = 1
-	questionTimerGroup.AnchorPoint = Vector2.new(0.5, 1)
+	-- Center the question card itself; the timer is an accessory to its left.
+	questionTimerGroup.AnchorPoint = Vector2.new(
+		(QUESTION_PANEL_X + QUESTION_PANEL_WIDTH / 2) / QUESTION_TIMER_GROUP_WIDTH,
+		1
+	)
 	questionTimerGroup.Position = UDim2.new(0.5, 0, 1, -20)
 	questionTimerGroup.Size = UDim2.new(
 		QUESTION_TIMER_GROUP_WIDTH / CANVAS_WIDTH,
@@ -695,8 +764,17 @@ local function makeTimer()
 	timerPanel.Visible = false
 	timerPanel.ZIndex = 1
 
-	ring(timerPanel, COLORS.Blue, UDim2.new(0.5, 0, 0.32, 0), UDim2.fromOffset(72, 72), 6)
-	part(timerPanel, COLORS.Blue, UDim2.new(0.5, 0, 0.1, 0), UDim2.fromOffset(18, 10), 0, false)
+	local timerIcon = Instance.new("ImageLabel")
+	timerIcon.Name = "TimerIcon"
+	timerIcon.BackgroundTransparency = 1
+	timerIcon.BorderSizePixel = 0
+	timerIcon.Image = TIMER_ICON_IMAGE
+	timerIcon.ScaleType = Enum.ScaleType.Fit
+	timerIcon.AnchorPoint = Vector2.new(0.5, 0)
+	timerIcon.Position = UDim2.new(0.5, 0, 0.05, 0)
+	timerIcon.Size = UDim2.fromOffset(96, 96)
+	timerIcon.ZIndex = timerPanel.ZIndex + 1
+	timerIcon.Parent = timerPanel
 
 	timerLabel = label(timerPanel, "Timer", "7.0s", 40, COLORS.Gold, "h2")
 	timerLabel.Size = UDim2.new(0.9, 0, 0.24, 0)
@@ -741,8 +819,8 @@ local function paintAnswers(enabled)
 	if answerInputContext then
 		answerInputContext.Enabled = enabled and questionVisible
 	end
-	for _, bar in ipairs(answerIconBars) do
-		bar.BackgroundTransparency = if enabled then 0 else 0.55
+	for _, icon in ipairs(answerIcons) do
+		icon.ImageTransparency = if enabled then 0 else 0.55
 	end
 	-- UIStroke on text does not follow TextTransparency, so fade it in step.
 	if trueButtonStroke then
@@ -796,28 +874,24 @@ local function getOrCreateAnswerAction(context, name, keyCode)
 	return action
 end
 
-local function drawAnswerIcon(parent, isCheck)
-	local bars
-	if isCheck then
-		bars = {
-			part(parent, COLORS.Text, UDim2.fromScale(0.28, 0.68), UDim2.fromScale(0.36, 0.18), 45, false),
-			part(parent, COLORS.Text, UDim2.fromScale(0.62, 0.52), UDim2.fromScale(0.72, 0.18), -51, false),
-		}
-	else
-		bars = {
-			part(parent, COLORS.Text, UDim2.fromScale(0.5, 0.5), UDim2.fromScale(0.85, 0.18), 45, false),
-			part(parent, COLORS.Text, UDim2.fromScale(0.5, 0.5), UDim2.fromScale(0.85, 0.18), -45, false),
-		}
-	end
-	for _, bar in ipairs(bars) do
-		table.insert(answerIconBars, bar)
-	end
+local function drawAnswerIcon(parent, name, image)
+	local icon = Instance.new("ImageLabel")
+	icon.Name = name
+	icon.BackgroundTransparency = 1
+	icon.BorderSizePixel = 0
+	icon.Image = image
+	icon.ImageColor3 = Color3.new(1, 1, 1)
+	icon.ScaleType = Enum.ScaleType.Fit
+	icon.Size = UDim2.fromScale(1, 1)
+	icon.ZIndex = parent.ZIndex + 1
+	icon.Parent = parent
+	table.insert(answerIcons, icon)
 end
 
 local function makeQuestionPanel()
 	questionPanel = frame(questionTimerGroup, "Question", COLORS.Panel, 0)
-	questionPanel.Position = UDim2.new(170 / QUESTION_TIMER_GROUP_WIDTH, 0, 0, 0)
-	questionPanel.Size = UDim2.new(641 / QUESTION_TIMER_GROUP_WIDTH, 0, 1, 0)
+	questionPanel.Position = UDim2.new(QUESTION_PANEL_X / QUESTION_TIMER_GROUP_WIDTH, 0, 0, 0)
+	questionPanel.Size = UDim2.new(QUESTION_PANEL_WIDTH / QUESTION_TIMER_GROUP_WIDTH, 0, 1, 0)
 	questionPanel.ZIndex = 2
 	corner(questionPanel, 18)
 	stroke(questionPanel, COLORS.Dark, 4)
@@ -853,6 +927,23 @@ local function makeQuestionPanel()
 	sizeLimit(escapeLabel, 10, 13)
 	escapeLabel.Visible = false
 
+	-- Same slot as the escape hint; shown while the question sits in the late penalty zone.
+	penaltyLabel = label(
+		questionPanel,
+		"PenaltyWarning",
+		`DANGER ZONE: wrong or no answer = {LATE_PENALTY}`,
+		16,
+		COLORS.Danger,
+		"h2"
+	)
+	penaltyLabel.Size = UDim2.new(0.9, 0, 0, 24)
+	penaltyLabel.Position = UDim2.new(0.05, 0, 0.56, 0)
+	penaltyLabel.TextXAlignment = Enum.TextXAlignment.Center
+	penaltyLabel.TextScaled = true
+	sizeLimit(penaltyLabel, 12, 17)
+	textStroke(penaltyLabel, COLORS.Dark, 1.5)
+	penaltyLabel.Visible = false
+
 	local answerRow = frame(questionPanel, "Answers", COLORS.Panel, 1)
 	answerRow.Size = UDim2.new(0.9, 0, 0.28, 0)
 	answerRow.Position = UDim2.new(0.05, 0, 0.66, 0)
@@ -866,7 +957,7 @@ local function makeQuestionPanel()
 	trueIcon.AnchorPoint = Vector2.new(0, 0.5)
 	trueIcon.Position = UDim2.new(0, 18, 0.5, 0)
 	trueIcon.Size = UDim2.fromOffset(40, 40)
-	drawAnswerIcon(trueIcon, true)
+	drawAnswerIcon(trueIcon, "Check", ANSWER_CHECK_IMAGE)
 
 	local function makeShortcutHint(button, name, key)
 		local hint = label(button, name, key, 14, COLORS.ShortcutHint, "h2")
@@ -891,7 +982,7 @@ local function makeQuestionPanel()
 	falseIcon.AnchorPoint = Vector2.new(0, 0.5)
 	falseIcon.Position = UDim2.new(0, 18, 0.5, 0)
 	falseIcon.Size = UDim2.fromOffset(40, 40)
-	drawAnswerIcon(falseIcon, false)
+	drawAnswerIcon(falseIcon, "Close", ANSWER_CLOSE_IMAGE)
 
 	falseKeyHint = makeShortcutHint(falseButton, "ShortcutHint", "E")
 
@@ -984,17 +1075,29 @@ local function makeResults()
 	canvasRect(resultsPanel, 875, 230, 437, 460)
 	resultsPanel.Visible = false
 
-	-- Placeholder character until final art exists; built from frames, no asset ID.
-	part(resultsPanel, COLORS.Gold, UDim2.new(0.5, 0, 0, 70), UDim2.fromOffset(80, 80), 0, true)
-	part(resultsPanel, COLORS.Blue, UDim2.new(0.5, 0, 0, 165), UDim2.fromOffset(110, 90), 0, false)
-	part(resultsPanel, COLORS.Gold, UDim2.new(0.5, -70, 0, 150), UDim2.fromOffset(26, 80), -30, false)
-	part(resultsPanel, COLORS.Gold, UDim2.new(0.5, 70, 0, 150), UDim2.fromOffset(26, 80), 30, false)
+	-- Banner tilt; the sticker shares it so its flat bottom sits flush on the banner.
+	local resultsTilt = -4
+
+	-- Finish sticker (winner / survived / eliminated), picked in ShowResults.
+	resultsSticker = Instance.new("ImageLabel")
+	resultsSticker.Name = "FinishSticker"
+	resultsSticker.AnchorPoint = Vector2.new(0.5, 1)
+	resultsSticker.Position = UDim2.new(0.5, 0, 0, 214)
+	resultsSticker.Size = UDim2.fromOffset(300, 210)
+	resultsSticker.Rotation = resultsTilt
+	resultsSticker.BackgroundTransparency = 1
+	resultsSticker.ScaleType = Enum.ScaleType.Fit
+	resultsSticker.Image = FinishStickers.Get("Winner").image
+	resultsSticker.Parent = resultsPanel
+	resultsStickerScale = Instance.new("UIScale")
+	resultsStickerScale.Parent = resultsSticker
+	FinishStickers.Preload()
 
 	resultsBanner = frame(resultsPanel, "Banner", COLORS.Gold, 0)
 	resultsBanner.AnchorPoint = Vector2.new(0.5, 0.5)
 	resultsBanner.Position = UDim2.new(0.5, 0, 0, 250)
 	resultsBanner.Size = UDim2.new(0.96, 0, 0, 100)
-	resultsBanner.Rotation = -4
+	resultsBanner.Rotation = resultsTilt
 	corner(resultsBanner, 14)
 	stroke(resultsBanner, COLORS.Dark, 4)
 
@@ -1013,14 +1116,20 @@ local function makeResults()
 	corner(pill, 12)
 	stroke(pill, COLORS.Dark, 3)
 
-	part(pill, COLORS.Gold, UDim2.new(0, 28, 0.66, 0), UDim2.fromOffset(34, 10), 0, false)
-	part(pill, COLORS.Gold, UDim2.new(0, 18, 0.4, 0), UDim2.fromOffset(9, 9), 45, false)
-	part(pill, COLORS.Gold, UDim2.new(0, 28, 0.36, 0), UDim2.fromOffset(9, 9), 45, false)
-	part(pill, COLORS.Gold, UDim2.new(0, 38, 0.4, 0), UDim2.fromOffset(9, 9), 45, false)
+	-- Medal for the local player's final place (1-3); hidden for every other place.
+	resultsMedal = Instance.new("ImageLabel")
+	resultsMedal.Name = "RankMedal"
+	resultsMedal.AnchorPoint = Vector2.new(0, 0.5)
+	resultsMedal.Position = UDim2.new(0, 12, 0.5, 0)
+	resultsMedal.Size = UDim2.fromOffset(36, 40)
+	resultsMedal.BackgroundTransparency = 1
+	resultsMedal.ScaleType = Enum.ScaleType.Fit
+	resultsMedal.Visible = false
+	resultsMedal.Parent = pill
 
 	resultsWinner = label(pill, "Winner", "", 18, COLORS.Text, "default")
-	resultsWinner.Size = UDim2.new(1, -64, 1, 0)
-	resultsWinner.Position = UDim2.new(0, 56, 0, 0)
+	resultsWinner.Size = UDim2.new(1, -32, 1, 0)
+	resultsWinner.Position = UDim2.new(0, 16, 0, 0)
 	resultsWinner.TextScaled = true
 	sizeLimit(resultsWinner, 10, 18)
 
@@ -1160,15 +1269,18 @@ local function build()
 	makeTopBar()
 	makeStageStrip()
 	makeEffects()
-	makePowerups()
+	-- Temporarily hidden; uncomment to restore the Power-Ups widget.
+	-- makePowerups()
 	makeTargetPanel()
 	makeQuestionTimerGroup()
-	makeQuestionPanel()
 	makeTimer()
+	makeQuestionPanel()
 	makeBoard()
 	makeResults()
 	makeOverlays()
 
+	-- Temporarily disabled together with the hidden Power-Ups widget.
+	--[[
 	selfButton.Activated:Connect(function()
 		if powerupHandler then
 			powerupHandler("SelfBuff", nil)
@@ -1191,6 +1303,7 @@ local function build()
 			powerupHandler("GlobalDebuff", nil)
 		end
 	end)
+	]]
 
 	RunService.RenderStepped:Connect(function()
 		if not root or not root.Visible then
@@ -1217,7 +1330,7 @@ local function build()
 			end
 		end
 
-		if latestGlobalCooldownEndsAt > 0 then
+		if globalCooldownLabel and latestGlobalCooldownEndsAt > 0 then
 			local remaining = math.max(0, latestGlobalCooldownEndsAt - workspace:GetServerTimeNow())
 			if remaining > 0 then
 				globalCooldownLabel.Text = `Global cooldown: {math.ceil(remaining)}s`
@@ -1314,11 +1427,11 @@ end
 
 function RankedRaceUIController.ShowStarting(payload)
 	build()
+	dismissFeedback()
 	root.Visible = true
 	startOverlay.Visible = true
 	eliminatedOverlay.Visible = false
 	resultsPanel.Visible = false
-	dismissFeedback()
 	setQuestionVisible(false)
 	questionVisible = false
 	targetPanel.Visible = false
@@ -1384,6 +1497,9 @@ function RankedRaceUIController.ShowQuestion(payload)
 	timerLabel.Text = formatSeconds(currentDuration)
 	timerFill.Size = UDim2.fromScale(1, 1)
 	escapeLabel.Visible = payload.escapeRequired == true
+	-- Escape is the more urgent hint, so it wins the shared slot.
+	penaltyLabel.Visible = not escapeLabel.Visible
+		and RankedRaceMath.IsLatePenaltyPosition(localPosition, RankedRaceConfig.Movement)
 
 	local modifiers = payload.modifiers or {}
 	if #modifiers > 0 then
@@ -1466,11 +1582,11 @@ function RankedRaceUIController.ShowFeedback(payload)
 		end
 		tweens[#tweens].Completed:Wait()
 		if token == feedbackToken then
+			feedbackTweens = {}
 			feedbackPanel.Visible = false
 		end
 	end)
 end
-			feedbackTweens = {}
 
 function RankedRaceUIController.SetPowerupState(payload)
 	build()
@@ -1478,23 +1594,27 @@ function RankedRaceUIController.SetPowerupState(payload)
 		return
 	end
 
-	selfCount.Text = tostring(payload.selfBuff or 0)
-	targetCount.Text = tostring(payload.targetedDebuff or 0)
-	globalCount.Text = string.format("%d/%d", payload.globalCharges or 0, payload.globalMaxCharges or 3)
 	latestTargets = payload.targets or {}
 	latestGlobalCooldownEndsAt = payload.globalCooldownEndsAt or 0
 
-	local globalRemaining = payload.globalCooldownRemaining or 0
-	if globalRemaining > 0 then
-		globalCooldownLabel.Text = `Global cooldown: {math.ceil(globalRemaining)}s`
-		globalCooldownLabel.TextColor3 = COLORS.Orange
-	else
-		globalCooldownLabel.Text = string.format(
-			"Global shared: %d / %d",
-			payload.globalCharges or 0,
-			payload.globalMaxCharges or 3
-		)
-		globalCooldownLabel.TextColor3 = COLORS.Muted
+	-- Keep the state payload current while its visual widget is temporarily hidden.
+	if selfCount and targetCount and globalCount and globalCooldownLabel then
+		selfCount.Text = tostring(payload.selfBuff or 0)
+		targetCount.Text = tostring(payload.targetedDebuff or 0)
+		globalCount.Text = string.format("%d/%d", payload.globalCharges or 0, payload.globalMaxCharges or 3)
+
+		local globalRemaining = payload.globalCooldownRemaining or 0
+		if globalRemaining > 0 then
+			globalCooldownLabel.Text = `Global cooldown: {math.ceil(globalRemaining)}s`
+			globalCooldownLabel.TextColor3 = COLORS.Orange
+		else
+			globalCooldownLabel.Text = string.format(
+				"Global shared: %d / %d",
+				payload.globalCharges or 0,
+				payload.globalMaxCharges or 3
+			)
+			globalCooldownLabel.TextColor3 = COLORS.Muted
+		end
 	end
 
 	if targetPanel.Visible then
@@ -1533,28 +1653,56 @@ function RankedRaceUIController.ShowResults(payload)
 	boardData = { kind = "results", items = payload.rankings or {} }
 	renderBoard()
 
-	if payload.winnerUserId then
-		local winnerName = "Unknown"
-		for _, entry in ipairs(payload.rankings or {}) do
-			if entry.userId == payload.winnerUserId then
-				winnerName = entry.name
-				break
-			end
+	local winnerName = nil
+	local localStatus = nil
+	local localRank = nil
+	for index, entry in ipairs(payload.rankings or {}) do
+		if payload.winnerUserId and entry.userId == payload.winnerUserId then
+			winnerName = entry.name
 		end
+		if entry.userId == localPlayer.UserId then
+			localStatus = entry.status
+			localRank = entry.rank or index
+		end
+	end
+
+	local medalImage = if localRank then RANK_MEDAL_IMAGES[localRank] else nil
+	resultsMedal.Image = medalImage or ""
+	resultsMedal.Visible = medalImage ~= nil
+	resultsWinner.Position = if medalImage then UDim2.new(0, 56, 0, 0) else UDim2.new(0, 16, 0, 0)
+	resultsWinner.Size = if medalImage then UDim2.new(1, -64, 1, 0) else UDim2.new(1, -32, 1, 0)
+
+	local outcome = FinishStickers.Resolve(
+		payload.winnerUserId ~= nil and payload.winnerUserId == localPlayer.UserId,
+		localStatus == "Eliminated" or localStatus == "Disconnected"
+	)
+	local sticker = FinishStickers.Get(outcome)
+	resultsSticker.Image = sticker.image
+	resultsStickerScale.Scale = 0.4
+	TweenService:Create(
+		resultsStickerScale,
+		TweenInfo.new(0.45, Enum.EasingStyle.Back, Enum.EasingDirection.Out),
+		{ Scale = 1 }
+	):Play()
+
+	resultsTitle.Text = sticker.title
+	resultsTitle.TextColor3 = COLORS.Text
+	if outcome == "Winner" then
 		resultsBanner.BackgroundColor3 = COLORS.Gold
-		resultsTitle.Text = "RACE FINISHED!"
-		resultsTitle.TextColor3 = COLORS.Text
-		if payload.winnerUserId == localPlayer.UserId then
-			resultsWinner.Text = "You're the winner!"
-		else
-			resultsWinner.Text = `Winner: {winnerName}`
-		end
-		resultsWinner.TextColor3 = COLORS.Gold
+	elseif outcome == "Survived" then
+		resultsBanner.BackgroundColor3 = COLORS.Blue
 	else
 		resultsBanner.BackgroundColor3 = COLORS.Red
-		resultsTitle.Text = "NO WINNER"
-		resultsTitle.TextColor3 = COLORS.Text
-		resultsWinner.Text = "Every racer was eliminated or disconnected."
+	end
+
+	if outcome == "Winner" then
+		resultsWinner.Text = sticker.message
+		resultsWinner.TextColor3 = COLORS.Gold
+	elseif winnerName then
+		resultsWinner.Text = `Winner: {winnerName}`
+		resultsWinner.TextColor3 = COLORS.Gold
+	else
+		resultsWinner.Text = "No winner: every racer was eliminated."
 		resultsWinner.TextColor3 = COLORS.Red
 	end
 end

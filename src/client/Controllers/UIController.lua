@@ -12,6 +12,9 @@
 local Players = game:GetService("Players")
 local RunService = game:GetService("RunService")
 local TweenService = game:GetService("TweenService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local FinishStickers = require(ReplicatedStorage.Shared.FinishStickers)
 
 local localPlayer = Players.LocalPlayer
 local playerGui = localPlayer:WaitForChild("PlayerGui")
@@ -434,23 +437,52 @@ corner(resultsPanel, 20)
 stroke(resultsPanel, COLORS.Stroke, 1.5)
 padding(resultsPanel, 18)
 
+-- Finish sticker (winner / survived / eliminated) on the left of the header.
+local RESULTS_STICKER_WIDTH = 132
+local RESULTS_HEADER_HEIGHT = 96
+
+local resultsSticker = Instance.new("ImageLabel")
+resultsSticker.Name = "FinishSticker"
+resultsSticker.BackgroundTransparency = 1
+resultsSticker.Position = UDim2.new(0, 0, 0, 0)
+resultsSticker.Size = UDim2.new(0, RESULTS_STICKER_WIDTH, 0, RESULTS_HEADER_HEIGHT)
+resultsSticker.ScaleType = Enum.ScaleType.Fit
+resultsSticker.Image = FinishStickers.Get("Winner").image
+resultsSticker.Parent = resultsPanel
+
+local resultsStickerScale = Instance.new("UIScale")
+resultsStickerScale.Parent = resultsSticker
+FinishStickers.Preload()
+
+local RESULTS_TEXT_X = RESULTS_STICKER_WIDTH + 14
+
 local resultsTitle = label(resultsPanel, "Title", "MATCH RESULTS", FONT_BLACK, 34, COLORS.Text)
-resultsTitle.Size = UDim2.new(1, 0, 0, 44)
+resultsTitle.Size = UDim2.new(1, -RESULTS_TEXT_X, 0, 40)
+resultsTitle.Position = UDim2.new(0, RESULTS_TEXT_X, 0, 2)
+resultsTitle.TextXAlignment = Enum.TextXAlignment.Left
 resultsTitle.TextScaled = true
 addTextConstraint(resultsTitle, 18, 36)
 
+local resultsMessage = label(resultsPanel, "Message", "", FONT_BOLD, 16, COLORS.Text)
+resultsMessage.Size = UDim2.new(1, -RESULTS_TEXT_X, 0, 22)
+resultsMessage.Position = UDim2.new(0, RESULTS_TEXT_X, 0, 44)
+resultsMessage.TextXAlignment = Enum.TextXAlignment.Left
+resultsMessage.TextScaled = true
+addTextConstraint(resultsMessage, 11, 17)
+
 local resultsSubtitle = label(resultsPanel, "Subtitle", "", FONT_BOLD, 18, COLORS.Gold)
-resultsSubtitle.Size = UDim2.new(1, 0, 0, 26)
-resultsSubtitle.Position = UDim2.new(0, 0, 0, 46)
+resultsSubtitle.Size = UDim2.new(1, -RESULTS_TEXT_X, 0, 22)
+resultsSubtitle.Position = UDim2.new(0, RESULTS_TEXT_X, 0, 70)
+resultsSubtitle.TextXAlignment = Enum.TextXAlignment.Left
 resultsSubtitle.TextScaled = true
-addTextConstraint(resultsSubtitle, 12, 20)
+addTextConstraint(resultsSubtitle, 11, 18)
 
 local resultsList = Instance.new("ScrollingFrame")
 resultsList.Name = "Rankings"
 resultsList.BackgroundTransparency = 1
 resultsList.BorderSizePixel = 0
-resultsList.Position = UDim2.new(0, 0, 0, 82)
-resultsList.Size = UDim2.new(1, 0, 1, -196)
+resultsList.Position = UDim2.new(0, 0, 0, RESULTS_HEADER_HEIGHT + 10)
+resultsList.Size = UDim2.new(1, 0, 1, -(RESULTS_HEADER_HEIGHT + 10 + 114))
 resultsList.CanvasSize = UDim2.new(0, 0, 0, 0)
 resultsList.AutomaticCanvasSize = Enum.AutomaticSize.Y
 resultsList.ScrollBarThickness = 6
@@ -920,12 +952,36 @@ end
 function UIController.ShowResults(payload)
 	clearResultsRows()
 
-	resultsTitle.Text = string.upper(payload.modeLabel or "MATCH") .. " RESULTS"
-	resultsSubtitle.Text = string.format("You placed #%d of %d", payload.yourRank or 0, #(payload.rankings or {}))
-
+	local localStatus = nil
 	for _, entry in ipairs(payload.rankings or {}) do
 		makeRankRow(entry, entry.userId == localPlayer.UserId)
+		if entry.userId == localPlayer.UserId then
+			localStatus = entry.status
+		end
 	end
+
+	local outcome = FinishStickers.Resolve(payload.yourRank == 1, localStatus == "ELIMINATED")
+	local sticker = FinishStickers.Get(outcome)
+	resultsSticker.Image = sticker.image
+	resultsStickerScale.Scale = 0.4
+	TweenService:Create(
+		resultsStickerScale,
+		TweenInfo.new(0.5, Enum.EasingStyle.Back, Enum.EasingDirection.Out),
+		{ Scale = 1 }
+	):Play()
+
+	resultsTitle.Text = sticker.title
+	resultsTitle.TextColor3 = if outcome == "Winner"
+		then COLORS.Gold
+		elseif outcome == "Eliminated" then COLORS.Wrong
+		else COLORS.Correct
+	resultsMessage.Text = sticker.message
+	resultsSubtitle.Text = string.format(
+		"%s  •  You placed #%d of %d",
+		string.upper(payload.modeLabel or "MATCH"),
+		payload.yourRank or 0,
+		#(payload.rankings or {})
+	)
 
 	local reward = payload.reward
 	if reward then
