@@ -52,8 +52,8 @@ ModeConfig.Modes = {
 
 		queue = {
 			Enabled = false, -- temporarily disabled; restore when Battle Ground returns
-			MinPlayers = 8, -- proposed default; confirm with playtesting
-			MaxPlayers = 20, -- MVP target
+			MinPlayers = 5, -- a full lobby; confirm with playtesting
+			MaxPlayers = 5, -- one lobby holds at most 5 players
 			QueueCountdownSeconds = 15,
 			FullQueueCountdownSeconds = 5,
 		},
@@ -73,7 +73,7 @@ ModeConfig.Modes = {
 		queue = {
 			Enabled = true,
 			MinPlayers = 2, -- placeholder for playtesting
-			MaxPlayers = 20,
+			MaxPlayers = 5, -- one lobby holds at most 5 players
 			QueueCountdownSeconds = 15,
 			FullQueueCountdownSeconds = 5,
 		},
@@ -93,7 +93,7 @@ ModeConfig.Modes = {
 		queue = {
 			Enabled = true,
 			MinPlayers = 2, -- placeholder for playtesting
-			MaxPlayers = 10,
+			MaxPlayers = 5, -- one lobby holds at most 5 players
 			QueueCountdownSeconds = 15,
 			FullQueueCountdownSeconds = 5,
 		},
