@@ -164,6 +164,22 @@ local currentDuration = 0
 local questionVisible = false
 local latestTargets = {}
 local latestGlobalCooldownEndsAt = 0
+local latestDailyResetAt = 0
+
+-- Rejections caused by an empty daily allowance get a readable message.
+local DAILY_EMPTY_REASONS = {
+	NO_SELF_BUFF_CHARGES = "Self Buff",
+	NO_TARGETED_DEBUFF_CHARGES = "Targeted Debuff",
+	NO_GLOBAL_DEBUFF_CHARGES = "Global Debuff",
+}
+
+local function dailyEmptyMessage(name)
+	local seconds = math.max(0, latestDailyResetAt - os.time())
+	local hours = math.floor(seconds / 3600)
+	local minutes = math.floor((seconds % 3600) / 60)
+	local wait = if hours > 0 then `{hours}h {minutes}m` else `{math.max(minutes, 1)}m`
+	return `No free {name} left today. Refills in {wait}.`
+end
 local resultsDeadline = 0
 local resultsVisible = false
 local built = false
@@ -1592,6 +1608,7 @@ function RankedRaceUIController.SetPowerupState(payload)
 
 	latestTargets = payload.targets or {}
 	latestGlobalCooldownEndsAt = payload.globalCooldownEndsAt or 0
+	latestDailyResetAt = payload.dailyResetAt or 0
 
 	local hasTargets = #latestTargets > 0
 	local selfCharges = payload.selfBuff or 0
@@ -1599,12 +1616,17 @@ function RankedRaceUIController.SetPowerupState(payload)
 	setPowerupRow("SelfBuff", tostring(selfCharges), selfCharges > 0)
 	setPowerupRow("TargetedDebuff", tostring(targetedCharges), targetedCharges > 0 and hasTargets)
 
+	-- Counts are today's free power-ups. Global also waits for the shared pool,
+	-- but its cooldown only matters while the player still has one to use.
+	local globalDaily = payload.globalDebuff or 0
 	local globalRemaining = payload.globalCooldownRemaining or 0
-	if globalRemaining > 0 then
+	if globalDaily <= 0 then
+		latestGlobalCooldownEndsAt = 0
+		setPowerupRow("GlobalDebuff", "0", false)
+	elseif globalRemaining > 0 then
 		setPowerupRow("GlobalDebuff", `{math.ceil(globalRemaining)}s`, false, COLORS.Orange)
 	else
-		local globalCharges = payload.globalCharges or 0
-		setPowerupRow("GlobalDebuff", tostring(globalCharges), globalCharges > 0 and hasTargets)
+		setPowerupRow("GlobalDebuff", tostring(globalDaily), hasTargets and (payload.globalCharges or 0) > 0)
 	end
 
 	if payload.activeEffects then
@@ -1711,7 +1733,10 @@ function RankedRaceUIController.ShowToast(payload)
 		local token = prepareFeedback()
 		feedbackTitle.Text = "POWER-UP REJECTED"
 		feedbackTitle.TextColor3 = COLORS.Red
-		feedbackSub.Text = tostring(payload.reason or "Unavailable")
+		local dailyName = DAILY_EMPTY_REASONS[payload.reason]
+		feedbackSub.Text = if dailyName and latestDailyResetAt > 0
+			then dailyEmptyMessage(dailyName)
+			else tostring(payload.reason or "Unavailable")
 		task.delay(1.6, function()
 			if token == feedbackToken then
 				dismissFeedback()

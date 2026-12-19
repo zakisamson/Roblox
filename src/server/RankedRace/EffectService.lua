@@ -1,8 +1,9 @@
 --!strict
 --[[
 	RankedRace/EffectService
-	Owns per-player effect queues, per-player power-up charges, and the single
-	server-wide Global Debuff charge/cooldown counter.
+	Owns per-player effect queues and the single server-wide Global Debuff
+	charge/cooldown counter. Each player's own power-up allowance lives in
+	DailyPowerups (saved data), not here.
 
 	RaceService decides eligibility. This module only stores accepted effects,
 	hands them out one event at a time, and enforces the shared counter.
@@ -26,10 +27,6 @@ type EffectEvent = {
 type PlayerEffects = {
 	pendingSelf: { EffectEvent },
 	pendingDebuff: { EffectEvent },
-	charges: {
-		SelfBuff: number,
-		TargetedDebuff: number,
-	},
 }
 
 local effects: { [number]: PlayerEffects } = {}
@@ -58,10 +55,6 @@ local function ensure(userId: number): PlayerEffects
 		record = {
 			pendingSelf = {},
 			pendingDebuff = {},
-			charges = {
-				SelfBuff = Config.Effects.StartingCharges.SelfBuff,
-				TargetedDebuff = Config.Effects.StartingCharges.TargetedDebuff,
-			},
 		}
 		effects[userId] = record
 	end
@@ -84,39 +77,6 @@ end
 
 function EffectService.RemovePlayer(userId: number)
 	effects[userId] = nil
-end
-
-function EffectService.GetCharges(userId: number)
-	return ensure(userId).charges
-end
-
-function EffectService.GrantCharge(userId: number, kind: string, amount: number?)
-	local charges = ensure(userId).charges
-	if kind == "SelfBuff" then
-		charges.SelfBuff += amount or 1
-	elseif kind == "TargetedDebuff" then
-		charges.TargetedDebuff += amount or 1
-	end
-	return charges
-end
-
-function EffectService.ConsumeCharge(userId: number, kind: string): boolean
-	local charges = ensure(userId).charges
-	if kind == "SelfBuff" then
-		if charges.SelfBuff <= 0 then
-			return false
-		end
-		charges.SelfBuff -= 1
-		return true
-	end
-	if kind == "TargetedDebuff" then
-		if charges.TargetedDebuff <= 0 then
-			return false
-		end
-		charges.TargetedDebuff -= 1
-		return true
-	end
-	return false
 end
 
 function EffectService.QueueSelf(userId: number, sourceUserId: number): EffectEvent

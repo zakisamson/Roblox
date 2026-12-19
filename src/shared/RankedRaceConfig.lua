@@ -43,14 +43,16 @@ RankedRaceConfig.Effects = {
 	-- PRD leaves the initial duration open. Change this one value to tune it.
 	GlobalDebuffCooldown = 30,
 
-	-- Prototype economy: charges are granted by the server. No paid products
-	-- are used in this scope. One extra self/targeted charge is granted after
-	-- this many correct answers.
-	StartingCharges = {
-		SelfBuff = 2,
-		TargetedDebuff = 2,
+	-- Free daily power-ups, saved with player data. Each new day refills every
+	-- kind back to this amount; unused ones expire instead of stacking.
+	-- A Global Debuff also needs the shared server pool above to be available.
+	DailyFree = {
+		SelfBuff = 1,
+		TargetedDebuff = 1,
+		GlobalDebuff = 1,
 	},
-	CorrectAnswersPerCharge = 5,
+	-- The day rolls over at 00:00 at this UTC offset (0 = midnight UTC).
+	DailyResetUtcOffsetHours = 0,
 	MaxPendingDebuffsPerPlayer = 8,
 }
 

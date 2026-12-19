@@ -31,6 +31,7 @@ local ModeConfig = require(ReplicatedStorage.Shared.ModeConfig)
 local MapService = require(script.Parent.MapService)
 local QuestionService = require(script.Parent.QuestionService)
 local EffectService = require(script.Parent.EffectService)
+local DailyPowerups = require(script.Parent.DailyPowerups)
 
 local RankedRaceService = {}
 
@@ -173,7 +174,7 @@ local function broadcastRaceState()
 end
 
 local function makePowerupPayload(state: any): any
-	local charges = EffectService.GetCharges(state.userId)
+	local daily = DailyPowerups.Remaining(state.player)
 	local global = EffectService.GlobalSnapshot()
 	local pending = EffectService.PendingCounts(state.userId)
 	local targets = {}
@@ -198,8 +199,11 @@ local function makePowerupPayload(state: any): any
 	end
 
 	return {
-		selfBuff = charges.SelfBuff,
-		targetedDebuff = charges.TargetedDebuff,
+		-- Free daily power-ups left today; the global pool below still applies.
+		selfBuff = daily.SelfBuff,
+		targetedDebuff = daily.TargetedDebuff,
+		globalDebuff = daily.GlobalDebuff,
+		dailyResetAt = DailyPowerups.NextResetAt(),
 		activeEffects = activeEffects,
 		pendingEffects = EffectService.PendingByKind(state.userId),
 		globalCharges = global.charges,
@@ -521,19 +525,6 @@ local function applyCorrectProgress(state: any)
 	state.correct += 1
 	state.correctStreak += 1
 	state.highestStreak = math.max(state.highestStreak, state.correctStreak)
-	state.correctSinceCharge += 1
-
-	if state.correctSinceCharge >= Config.Effects.CorrectAnswersPerCharge then
-		state.correctSinceCharge = 0
-		EffectService.GrantCharge(state.userId, "SelfBuff", 1)
-		EffectService.GrantCharge(state.userId, "TargetedDebuff", 1)
-		broadcastEvent({
-			kind = "PowerupEarned",
-			userId = state.userId,
-			message = "Power-up earned",
-		})
-		sendPowerupState(state)
-	end
 end
 
 local function applyWrongProgress(state: any, timedOut: boolean)
@@ -1049,7 +1040,7 @@ local function attachEventToActiveQuestion(state: any, event: any, isSelf: boole
 end
 
 local function activateSelfBuff(state: any)
-	if not EffectService.ConsumeCharge(state.userId, "SelfBuff") then
+	if not DailyPowerups.TryConsume(state.player, "SelfBuff") then
 		rejectPowerup(state, "NO_SELF_BUFF_CHARGES")
 		return
 	end
@@ -1088,14 +1079,14 @@ local function activateTargetedDebuff(state: any, targetUserId: number)
 		rejectPowerup(state, "TARGET_EFFECT_QUEUE_FULL")
 		return
 	end
-	if not EffectService.ConsumeCharge(state.userId, "TargetedDebuff") then
+	if not DailyPowerups.TryConsume(state.player, "TargetedDebuff") then
 		rejectPowerup(state, "NO_TARGETED_DEBUFF_CHARGES")
 		return
 	end
 
 	local event = EffectService.QueueDebuff(target.userId, "TargetedDebuff", state.userId)
 	if not event then
-		EffectService.GrantCharge(state.userId, "TargetedDebuff", 1)
+		DailyPowerups.Refund(state.player, "TargetedDebuff")
 		rejectPowerup(state, "TARGET_EFFECT_QUEUE_FULL")
 		return
 	end
@@ -1128,12 +1119,19 @@ local function activateGlobalDebuff(state: any)
 		return
 	end
 
+	-- Needs both today's free Global Debuff and a slot in the shared server pool.
+	if not DailyPowerups.Has(state.player, "GlobalDebuff") then
+		rejectPowerup(state, "NO_GLOBAL_DEBUFF_CHARGES")
+		return
+	end
+
 	EffectService.TickGlobal()
 	local accepted, reason = EffectService.TryConsumeGlobal()
 	if not accepted then
 		rejectPowerup(state, reason or "GLOBAL_UNAVAILABLE")
 		return
 	end
+	DailyPowerups.TryConsume(state.player, "GlobalDebuff")
 
 	for _, target in ipairs(eligible) do
 		local event = EffectService.QueueDebuff(target.userId, "GlobalDebuff", state.userId)
@@ -1317,7 +1315,6 @@ local function prepareMatch(roster: { Player }): (boolean, string?)
 			timeouts = 0,
 			correctStreak = 0,
 			highestStreak = 0,
-			correctSinceCharge = 0,
 			finishedAt = nil,
 			winReason = nil,
 			eliminatedAt = nil,

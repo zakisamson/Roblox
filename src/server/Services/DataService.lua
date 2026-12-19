@@ -61,6 +61,8 @@ local function defaultData()
 			books = {},
 			equippedBook = nil,
 		},
+		-- Ranked free daily power-ups; day = 0 refills on first use (see DailyPowerups).
+		dailyPowerups = { day = 0 },
 	}
 end
 
@@ -82,6 +84,9 @@ local function migrate(data: any)
 	end
 	if type(data.collection.books) ~= "table" then
 		data.collection.books = {}
+	end
+	if type(data.dailyPowerups) ~= "table" then
+		data.dailyPowerups = { day = 0 }
 	end
 	return data
 end
