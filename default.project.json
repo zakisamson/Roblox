@@ -18,6 +18,9 @@
         "SpiralingTower": {
           "$path": "src/maps/SpiralingTower.rbxmx"
         }
+      },
+      "TriviaPad": {
+        "$path": "src/maps/TriviaPad.rbxmx"
       }
     },
     "Lighting": {

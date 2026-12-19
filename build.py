@@ -12,6 +12,7 @@ Instance mapping:
     src/server/**        -> ServerScriptService.Server.** (matches default.project.json)
     src/client/**        -> StarterPlayer.StarterPlayerScripts.**
     src/maps/*.rbxmx     -> Workspace.RankedRaceMaps.** (also embedded in .rbxlx)
+    src/maps/TriviaPad.rbxmx -> Workspace.TriviaPad (lobby Trivia pad)
 """
 
 from __future__ import annotations
@@ -299,9 +300,109 @@ def build_map_container() -> "Node":
     return container
 
 
+# ---------------------------------------------------------------------------
+# Trivia pad
+#
+# The lobby's Trivia pad is a real Model in Workspace (like the race maps) so
+# it shows up in Studio's editor. MapBuilder only looks it up at runtime; the
+# client and TriviaService find the zone by its "TriviaZone" tag.
+# ---------------------------------------------------------------------------
+
+TRIVIA_PAD_POSITION = (-30.0, 0.0, 322.0)
+TRIVIA_PAD_SIZE = (14.0, 0.8, 14.0)
+TRIVIA_ACCENT = (150, 110, 230)
+
+GOTHAM = "rbxasset://fonts/families/GothamSSm.json"
+
+
+def color3(color: tuple[int, int, int], name: str) -> str:
+    r, g, b = (num(c / 255) for c in color)
+    return f'<Color3 name="{name}"><R>{r}</R><G>{g}</G><B>{b}</B></Color3>'
+
+
+def udim2(name: str, xs: float, xo: int, ys: float, yo: int) -> str:
+    return f'<UDim2 name="{name}"><XS>{num(xs)}</XS><XO>{xo}</XO><YS>{num(ys)}</YS><YO>{yo}</YO></UDim2>'
+
+
+def tags(*names: str) -> str:
+    import base64
+
+    encoded = base64.b64encode("\0".join(names).encode("utf-8")).decode("ascii")
+    return f'<BinaryString name="Tags">{encoded}</BinaryString>'
+
+
+def text_label(name: str, text: str, weight: int, size: float, color: tuple[int, int, int],
+               box: tuple[int, int, int, int]) -> "Node":
+    x, y, w, h = box  # offsets; width is "1 + w" so labels stretch with the card
+    return Node("TextLabel", name, properties=[
+        udim2("Size", 1, w, 0, h),
+        udim2("Position", 0, x, 0, y),
+        '<float name="BackgroundTransparency">1</float>',
+        f'<Font name="FontFace"><Family><url>{GOTHAM}</url></Family>'
+        f'<Weight>{weight}</Weight><Style>Normal</Style></Font>',
+        f'<string name="Text">{quoted(text)}</string>',
+        color3(color, "TextColor3"),
+        f'<float name="TextSize">{num(size)}</float>',
+        '<bool name="TextScaled">true</bool>',
+    ])
+
+
+def build_trivia_pad() -> "Node":
+    px, py, pz = TRIVIA_PAD_POSITION
+    sx, sy, sz = TRIVIA_PAD_SIZE
+    root = model("TriviaPad")
+
+    pad = map_part("Pad_Trivia", TRIVIA_PAD_SIZE, (px, py + sy / 2, pz), TRIVIA_ACCENT,
+                   material="Neon", transparency=0.15)
+    pad.children.append(Node("PointLight", "Glow", properties=[
+        '<float name="Brightness">1.4</float>',
+        '<float name="Range">22</float>',
+        color3(TRIVIA_ACCENT, "Color"),
+    ]))
+    root.children.append(pad)
+
+    zone = map_part("Zone_Trivia", (sx, 14.0, sz), (px, py + 7 + sy / 2, pz), (163, 162, 165),
+                    can_collide=False, transparency=1.0)
+    zone.properties += [
+        '<bool name="CanTouch">false</bool>',
+        '<bool name="CanQuery">false</bool>',
+        tags("TriviaZone"),
+    ]
+    root.children.append(zone)
+
+    board = map_part("Sign_Trivia", (12.0, 6.0, 0.6), (px, py + sy / 2 + 8.4, pz - 0.2), (24, 27, 34),
+                     can_collide=False, transparency=1.0)
+    board.properties += [
+        '<bool name="CanTouch">false</bool>',
+        '<bool name="CanQuery">false</bool>',
+    ]
+    billboard = Node("BillboardGui", "Info", properties=[
+        udim2("Size", 0, 260, 0, 84),
+        '<Vector3 name="StudsOffsetWorldSpace"><X>0</X><Y>2</Y><Z>0</Z></Vector3>',
+        '<float name="MaxDistance">140</float>',
+    ])
+    card = Node("Frame", "Card", properties=[
+        udim2("Size", 1, 0, 1, 0),
+        color3((18, 20, 27), "BackgroundColor3"),
+        '<float name="BackgroundTransparency">0.15</float>',
+        '<int name="BorderSizePixel">0</int>',
+    ])
+    card.children += [
+        Node("UICorner", "UICorner", properties=['<UDim name="CornerRadius"><S>0</S><O>10</O></UDim>']),
+        Node("UIStroke", "UIStroke", properties=[color3(TRIVIA_ACCENT, "Color"), '<float name="Thickness">1.5</float>']),
+        text_label("Title", "TRIVIA", 900, 21, TRIVIA_ACCENT, (8, 10, -16, 28)),
+        text_label("Tagline", "Learn 10 facts, earn coins", 400, 12, (190, 196, 208), (8, 40, -16, 16)),
+        text_label("Hint", "STEP ON TO PLAY \u00b7 SOLO", 700, 12, (255, 255, 255), (8, 60, -16, 16)),
+    ]
+    billboard.children.append(card)
+    board.children.append(billboard)
+    root.children.append(board)
+    return root
+
+
 def write_map_assets() -> None:
     MAPS_DIR.mkdir(parents=True, exist_ok=True)
-    for builder in (build_straight_track, build_spiraling_tower):
+    for builder in (build_straight_track, build_spiraling_tower, build_trivia_pad):
         root = builder()
         parts: list[str] = []
         root.to_xml(1, parts)
@@ -437,6 +538,7 @@ def build() -> None:
     workspace = Node("Workspace", "Workspace")
     workspace.children.append(Node("Terrain", "Terrain"))
     workspace.children.append(build_map_container())
+    workspace.children.append(build_trivia_pad())
 
     replicated = Node("ReplicatedStorage", "ReplicatedStorage")
     shared = folder("Shared")

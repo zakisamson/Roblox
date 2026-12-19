@@ -27,15 +27,6 @@ TriviaConfig.StreakBonuses = {
 	{ minDays = 3, coins = 1 },
 }
 
--- Lobby pad. Kept away from the mode platforms (z = 366) and the spawn.
-TriviaConfig.Pad = {
-	position = Vector3.new(-30, 0, 322),
-	size = Vector3.new(14, 0.8, 14),
-	accent = Color3.fromRGB(150, 110, 230),
-	label = "TRIVIA",
-	tagline = "Learn 10 facts, earn coins",
-}
-
 -- Extra studs around the pad the server accepts when a run is started, so
 -- a player standing on the edge is not refused because of latency.
 TriviaConfig.PadReachStuds = 6
