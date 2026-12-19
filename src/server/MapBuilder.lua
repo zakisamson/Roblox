@@ -21,6 +21,7 @@ local Workspace = game:GetService("Workspace")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local ThemeConfig = require(ReplicatedStorage.Shared.ThemeConfig)
 local ModeConfig = require(ReplicatedStorage.Shared.ModeConfig)
+local TriviaConfig = require(ReplicatedStorage.Shared.TriviaConfig)
 
 local MapBuilder = {}
 
@@ -35,6 +36,7 @@ local arenaSpawns: { BasePart } = {}
 local sniperBarrel: BasePart? = nil
 local modeZones: { [string]: BasePart } = {}
 local modeSigns: { [string]: { [string]: TextLabel } } = {}
+local triviaZone: BasePart? = nil
 
 local function tag(instance: Instance, tagName: string)
 	CollectionService:AddTag(instance, tagName)
@@ -143,6 +145,94 @@ local function buildSign(parent: Instance)
 	stroke.Parent = label
 end
 
+-- Trivia pad: solo mode, no queue. The client opens the Trivia panel while
+-- the player stands on it; TriviaService checks the same zone on start.
+local function buildTriviaPad(parent: Instance)
+	local config = TriviaConfig.Pad
+	local position = config.position
+	local size = config.size
+
+	local folder = Instance.new("Folder")
+	folder.Name = "TriviaPad"
+	folder.Parent = parent
+
+	local pad = makePart({
+		Name = "Pad_Trivia",
+		Size = size,
+		CFrame = CFrame.new(position + Vector3.new(0, size.Y / 2, 0)),
+		Color = config.accent,
+		Material = Enum.Material.Neon,
+		Transparency = 0.15,
+	}, folder)
+
+	local glow = Instance.new("PointLight")
+	glow.Brightness = 1.4
+	glow.Range = 22
+	glow.Color = config.accent
+	glow.Parent = pad
+
+	local zone = makePart({
+		Name = "Zone_Trivia",
+		Size = Vector3.new(size.X, 14, size.Z),
+		CFrame = CFrame.new(position + Vector3.new(0, 7 + size.Y / 2, 0)),
+		CanCollide = false,
+		CanTouch = false,
+		CanQuery = false,
+		Transparency = 1,
+	}, folder)
+	tag(zone, "TriviaZone")
+	triviaZone = zone
+
+	local board = makePart({
+		Name = "Sign_Trivia",
+		Size = Vector3.new(12, 6, 0.6),
+		CFrame = pad.CFrame * CFrame.new(0, 8.4, -0.2),
+		Color = Color3.fromRGB(24, 27, 34),
+		Material = Enum.Material.SmoothPlastic,
+		CanCollide = false,
+		Transparency = 1,
+	}, folder)
+
+	local billboard = Instance.new("BillboardGui")
+	billboard.Name = "Info"
+	billboard.Adornee = board
+	billboard.Size = UDim2.new(0, 260, 0, 84)
+	billboard.StudsOffsetWorldSpace = Vector3.new(0, 2, 0)
+	billboard.MaxDistance = 140
+	billboard.Parent = board
+
+	local surface = Instance.new("Frame")
+	surface.Size = UDim2.fromScale(1, 1)
+	surface.BackgroundColor3 = Color3.fromRGB(18, 20, 27)
+	surface.BackgroundTransparency = 0.15
+	surface.BorderSizePixel = 0
+	surface.Parent = billboard
+
+	local rounded = Instance.new("UICorner")
+	rounded.CornerRadius = UDim.new(0, 10)
+	rounded.Parent = surface
+
+	local outline = Instance.new("UIStroke")
+	outline.Color = config.accent
+	outline.Thickness = 1.5
+	outline.Parent = surface
+
+	local title = label(surface, "Title", config.label, Enum.Font.GothamBlack, 21, config.accent)
+	title.Size = UDim2.new(1, -16, 0, 28)
+	title.Position = UDim2.new(0, 8, 0, 10)
+	title.TextScaled = true
+
+	local tagline = label(surface, "Tagline", config.tagline, Enum.Font.Gotham, 12, Color3.fromRGB(190, 196, 208))
+	tagline.Size = UDim2.new(1, -16, 0, 16)
+	tagline.Position = UDim2.new(0, 8, 0, 40)
+	tagline.TextScaled = true
+
+	local hint = label(surface, "Hint", "STEP ON TO PLAY · SOLO", Enum.Font.GothamBold, 12, Color3.fromRGB(255, 255, 255))
+	hint.Size = UDim2.new(1, -16, 0, 16)
+	hint.Position = UDim2.new(0, 8, 0, 60)
+	hint.TextScaled = true
+end
+
 local buildModePlatforms
 
 local function buildLobby(parent: Instance)
@@ -210,6 +300,7 @@ local function buildLobby(parent: Instance)
 
 	buildSign(folder)
 	buildModePlatforms(folder)
+	buildTriviaPad(folder)
 end
 
 -- ---------------------------------------------------------------------------
@@ -465,6 +556,7 @@ function MapBuilder.Build()
 	sniperBarrel = nil
 	table.clear(modeZones)
 	table.clear(modeSigns)
+	triviaZone = nil
 
 	local folder = Instance.new("Folder")
 	folder.Name = "Map"
@@ -494,6 +586,10 @@ end
 
 function MapBuilder.GetModeSigns(): { [string]: { [string]: TextLabel } }
 	return modeSigns
+end
+
+function MapBuilder.GetTriviaZone(): BasePart?
+	return triviaZone
 end
 
 return MapBuilder

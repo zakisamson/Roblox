@@ -33,6 +33,9 @@ local RankedRaceService = require(script.Parent.RankedRace.RankedRaceService)
 
 RankedRaceService.Init()
 
+local TriviaService = require(script.Parent.Services.TriviaService)
+TriviaService.Init()
+
 -- ---------------------------------------------------------------------------
 -- Client intents
 -- ---------------------------------------------------------------------------

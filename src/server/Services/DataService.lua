@@ -50,9 +50,28 @@ local function emptyStatistics()
 	}
 end
 
+-- Trivia Mode progress (see TriviaService). seenFacts drives "no repeats
+-- until the pool runs out"; learnedFacts counts facts the player opened.
+local function emptyTrivia()
+	return {
+		seenFacts = {},
+		learnedFacts = {},
+		factsLearned = 0,
+		perfectRuns = 0,
+		runsCompleted = 0,
+		streak = 0,
+		streakDay = 0,
+		rewardDay = 0,
+		rewardsToday = 0,
+	}
+end
+
 local function defaultData()
 	return {
 		version = 1,
+		-- Soft currency. Trivia Mode is the first source.
+		coins = 0,
+		trivia = emptyTrivia(),
 		-- Casual + battle royale share this aggregate.
 		statistics = emptyStatistics(),
 		-- Ranked keeps its own counters so casual games never affect rank.
@@ -97,6 +116,18 @@ local function migrate(data: any)
 	end
 	if type(data.processedReceipts) ~= "table" then
 		data.processedReceipts = {}
+	end
+	if type(data.coins) ~= "number" then
+		data.coins = 0
+	end
+	if type(data.trivia) ~= "table" then
+		data.trivia = emptyTrivia()
+	else
+		for key, value in emptyTrivia() do
+			if type(data.trivia[key]) ~= type(value) then
+				data.trivia[key] = value
+			end
+		end
 	end
 	return data
 end

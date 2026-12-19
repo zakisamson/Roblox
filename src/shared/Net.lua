@@ -39,6 +39,10 @@ Net.RemoteNames = {
 	"RankedRaceUsePowerup",
 	"RankedRaceResults",
 	"RankedRaceEvent",
+	-- Trivia Mode (solo). Client sends { action = ... } intents; the server
+	-- answers with { kind = ... } payloads.
+	"TriviaRequest",
+	"TriviaUpdate",
 }
 
 Net.WAIT_TIMEOUT = 15
