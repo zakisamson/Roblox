@@ -26,7 +26,7 @@ GameConfig.DevMinPlayers = 1
 -- moved onto that mode platform and queued automatically, so a playtest goes
 -- straight into a match without pressing READY. Honoured only while DevMode
 -- is true. Set to nil before a real release.
-GameConfig.DevAutoReadyMode = "RankedRace" :: string?
+GameConfig.DevAutoReadyMode = nil :: string?
 
 GameConfig.InitialHealth = 3
 GameConfig.MaxHealth = 3
