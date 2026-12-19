@@ -20,6 +20,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local Workspace = game:GetService("Workspace")
 
+local AnswerIcons = require(ReplicatedStorage.Shared.AnswerIcons)
 local Net = require(ReplicatedStorage.Shared.Net)
 local GameConfig = require(ReplicatedStorage.Shared.GameConfig)
 
@@ -202,60 +203,42 @@ local function extraPanel(parent)
 	return frame, label
 end
 
--- A check or a cross drawn from two rotated bars, so it never depends on a
--- font having the glyph (Gotham and Bangers render ✕ as a missing box).
--- Switch it with setMark(holder, bars, "check" | "cross" | nil).
-local MARK_BARS = {
-	-- { centre x, centre y, length, angle } in fractions of the holder
-	check = { { 0.36, 0.6, 0.3, 45 }, { 0.6, 0.5, 0.56, -48 } },
-	cross = { { 0.5, 0.5, 0.62, 45 }, { 0.5, 0.5, 0.62, -45 } },
-}
-
-local function markHolder(parent, size, color, props)
-	local holder = box(parent, { Size = UDim2.fromOffset(size, size) })
+-- Check / cross icons, the same art the Ranked Race answer buttons use.
+-- Switch with setMark(icon, "check" | "cross" | nil).
+local function markIcon(parent, size, props)
+	local icon = new("ImageLabel", {
+		BackgroundTransparency = 1,
+		ImageColor3 = C.White,
+		ScaleType = Enum.ScaleType.Fit,
+		Size = UDim2.fromOffset(size, size),
+		Visible = false,
+	}, parent)
 	for key, value in props or {} do
-		holder[key] = value
+		icon[key] = value
 	end
-	local thickness = math.max(3, math.floor(size * 0.13))
-	local bars = {}
-	for i = 1, 2 do
-		local bar = box(holder, {
-			AnchorPoint = Vector2.new(0.5, 0.5),
-			BackgroundTransparency = 0,
-			BackgroundColor3 = color,
-		})
-		corner(bar, thickness)
-		bars[i] = bar
-	end
-	holder:SetAttribute("Thickness", thickness)
-	return holder, bars
+	return icon
 end
 
-local function setMark(holder, bars, kind)
-	holder.Visible = kind ~= nil
-	if not kind then
-		return
-	end
-	local thickness = holder:GetAttribute("Thickness")
-	for i, spec in MARK_BARS[kind] do
-		local bar = bars[i]
-		bar.Position = UDim2.fromScale(spec[1], spec[2])
-		bar.Size = UDim2.new(spec[3], thickness, 0, thickness)
-		bar.Rotation = spec[4]
-	end
+local function setMark(icon, kind)
+	icon.Visible = kind ~= nil
+	icon.Image = if kind == "check" then AnswerIcons.Check elseif kind == "cross" then AnswerIcons.Cross else ""
 end
 
 -- Round badge with a check or a cross.
 local function badge(parent, size)
 	local frame = box(parent, { Name = "Badge", Size = UDim2.fromOffset(size, size), BackgroundTransparency = 0 })
 	corner(frame, size)
-	local holder, bars = markHolder(frame, size, C.White)
-	return frame, { holder = holder, bars = bars }
+	local icon = markIcon(frame, math.floor(size * 0.6), {
+		Name = "Mark",
+		AnchorPoint = Vector2.new(0.5, 0.5),
+		Position = UDim2.fromScale(0.5, 0.5),
+	})
+	return frame, icon
 end
 
-local function paintBadge(frame, mark, correct)
+local function paintBadge(frame, icon, correct)
 	frame.BackgroundColor3 = if correct then C.Green else C.Red
-	setMark(mark.holder, mark.bars, if correct then "check" else "cross")
+	setMark(icon, if correct then "check" else "cross")
 end
 
 local function hex(color)
@@ -531,13 +514,11 @@ local function answerButton(label, x)
 	local stroke = instance:FindFirstChildOfClass("UIStroke")
 	stroke.Color = C.White
 	stroke.Thickness = 4
-	local holder, bars = markHolder(instance, 40, C.White, {
+	answerMarks[instance] = markIcon(instance, 40, {
 		Name = "Mark",
 		AnchorPoint = Vector2.new(1, 0.5),
 		Position = UDim2.new(1, -26, 0.5, 0),
 	})
-	setMark(holder, bars, nil)
-	answerMarks[instance] = { holder = holder, bars = bars }
 	return instance
 end
 local answerLeft = (COLUMN_WIDTH - ANSWER_SIZE.X * 2 - ANSWER_GAP) / 2
@@ -787,22 +768,22 @@ local function paintAnswer(buttonInstance, value, answered, pending)
 		buttonInstance.BackgroundColor3 = if value then C.Green else C.Red
 		buttonInstance.TextColor3 = C.White
 		stroke.Enabled = pending == value
-		setMark(mark.holder, mark.bars, nil)
+		setMark(mark, nil)
 	elseif value == answered.answer then
 		buttonInstance.BackgroundColor3 = C.Green
 		buttonInstance.TextColor3 = C.White
 		stroke.Enabled = true
-		setMark(mark.holder, mark.bars, "check")
+		setMark(mark, "check")
 	elseif value == answered.chosen then
 		buttonInstance.BackgroundColor3 = C.Red
 		buttonInstance.TextColor3 = C.White
 		stroke.Enabled = false
-		setMark(mark.holder, mark.bars, "cross")
+		setMark(mark, "cross")
 	else
 		buttonInstance.BackgroundColor3 = C.PanelLight
 		buttonInstance.TextColor3 = C.Muted
 		stroke.Enabled = false
-		setMark(mark.holder, mark.bars, nil)
+		setMark(mark, nil)
 	end
 end
 
