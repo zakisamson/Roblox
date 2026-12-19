@@ -13,6 +13,8 @@
 		                          -> { kind = "feedback" } and, after the
 		                             last question, { kind = "result" }
 		quit    { runId }         -> run discarded, { kind = "status" }
+		(server)                  -> { kind = "closed" } when the player
+		                             leaves the pad during a run
 
 	Facts may be skipped: the quiz can start at any time. Answers must come in
 	order and each question can be answered once. Quitting forfeits the run.
@@ -23,6 +25,7 @@ local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local HttpService = game:GetService("HttpService")
 
 local Net = require(ReplicatedStorage.Shared.Net)
+local GameConfig = require(ReplicatedStorage.Shared.GameConfig)
 local TriviaConfig = require(ReplicatedStorage.Shared.TriviaConfig)
 
 local TriviaBank = require(script.Parent.Parent.Data.TriviaBank)
@@ -49,6 +52,9 @@ local MIN_START_GAP = 1
 local runs: { [number]: Run } = {}
 local lastActionAt: { [number]: number } = {}
 local lastStartAt: { [number]: number } = {}
+local padExitAt: { [number]: number } = {}
+
+local PAD_CHECK_INTERVAL = 0.2
 local rng = Random.new()
 
 -- ---------------------------------------------------------------------------
@@ -118,7 +124,10 @@ local function buildStatus(player: Player)
 	}
 end
 
-local function isOnPad(player: Player): boolean
+-- Same rule as the mode platforms (LobbyService): only the horizontal
+-- footprint counts, so jumping above the pad is not leaving it. `reach`
+-- widens the footprint (used on start to absorb latency).
+local function isOnPad(player: Player, reach: number): boolean
 	local zone = MapBuilder.GetTriviaZone()
 	local character = player.Character
 	local root = character and character:FindFirstChild("HumanoidRootPart")
@@ -127,10 +136,9 @@ local function isOnPad(player: Player): boolean
 	end
 	local localPosition = zone.CFrame:PointToObjectSpace(root.Position)
 	local half = zone.Size / 2
-	local reach = TriviaConfig.PadReachStuds
-	return math.abs(localPosition.X) <= half.X + reach
+	return localPosition.Y >= -half.Y - reach
+		and math.abs(localPosition.X) <= half.X + reach
 		and math.abs(localPosition.Z) <= half.Z + reach
-		and math.abs(localPosition.Y) <= half.Y + reach
 end
 
 -- Unseen facts first. When fewer unseen facts remain than a run needs, the
@@ -214,7 +222,7 @@ local function handleStart(player: Player)
 		sendError(player, "Finish your race first.")
 		return
 	end
-	if not isOnPad(player) then
+	if not isOnPad(player, TriviaConfig.PadReachStuds) then
 		sendError(player, "Stand on the TRIVIA pad to play.")
 		return
 	end
@@ -380,6 +388,32 @@ local function handleQuit(player: Player, payload: any)
 	send(player, buildStatus(player))
 end
 
+-- Like a mode queue: a player who stays off the pad for the lobby's exit
+-- grace loses the run, and the client is told to close the panel.
+local function checkPadExits()
+	local nowClock = os.clock()
+	for userId in pairs(runs) do
+		local player = Players:GetPlayerByUserId(userId)
+		if not player then
+			runs[userId] = nil
+			padExitAt[userId] = nil
+		elseif isOnPad(player, 0) then
+			padExitAt[userId] = nil
+		elseif not padExitAt[userId] then
+			padExitAt[userId] = nowClock
+		elseif nowClock - padExitAt[userId] >= GameConfig.LobbyPlatformExitGrace then
+			runs[userId] = nil
+			padExitAt[userId] = nil
+			send(player, { kind = "closed", message = "You left the Trivia pad." })
+		end
+	end
+	for userId in pairs(padExitAt) do
+		if not runs[userId] then
+			padExitAt[userId] = nil
+		end
+	end
+end
+
 local function handleRequest(player: Player, payload: any)
 	if type(payload) ~= "table" or type(payload.action) ~= "string" then
 		return
@@ -419,8 +453,19 @@ function TriviaService.Init()
 
 	Players.PlayerRemoving:Connect(function(player)
 		runs[player.UserId] = nil
+		padExitAt[player.UserId] = nil
 		lastActionAt[player.UserId] = nil
 		lastStartAt[player.UserId] = nil
+	end)
+
+	task.spawn(function()
+		while true do
+			task.wait(PAD_CHECK_INTERVAL)
+			local ok, err = pcall(checkPadExits)
+			if not ok then
+				warn(`[TriviaService] Pad check error: {err}`)
+			end
+		end
 	end)
 end
 

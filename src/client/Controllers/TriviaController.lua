@@ -16,6 +16,7 @@ local RunService = game:GetService("RunService")
 local Workspace = game:GetService("Workspace")
 
 local Net = require(ReplicatedStorage.Shared.Net)
+local GameConfig = require(ReplicatedStorage.Shared.GameConfig)
 
 local localPlayer = Players.LocalPlayer
 local playerGui = localPlayer:WaitForChild("PlayerGui")
@@ -830,6 +831,10 @@ local function handleUpdate(payload)
 			feedback[payload.index] = payload
 			renderQuiz()
 		end
+	elseif kind == "closed" then
+		-- The server ended the run because the player left the pad.
+		resetRun()
+		screenGui.Enabled = false
 	elseif kind == "result" then
 		if run and payload.runId == run.runId then
 			result = payload
@@ -842,7 +847,9 @@ local function handleUpdate(payload)
 end
 
 -- ---------------------------------------------------------------------------
--- Pad detection (presentation only; the server re-checks on start)
+-- Pad detection. Mirrors the server: horizontal footprint only, and the
+-- lobby's exit grace before the panel closes. The server ends a run on its
+-- own when the player leaves.
 -- ---------------------------------------------------------------------------
 
 local function isOnPad()
@@ -855,7 +862,7 @@ local function isOnPad()
 		if zone:IsA("BasePart") then
 			local localPosition = zone.CFrame:PointToObjectSpace(root.Position)
 			local half = zone.Size / 2
-			if math.abs(localPosition.X) <= half.X and math.abs(localPosition.Z) <= half.Z and math.abs(localPosition.Y) <= half.Y then
+			if localPosition.Y >= -half.Y and math.abs(localPosition.X) <= half.X and math.abs(localPosition.Z) <= half.Z then
 				return true
 			end
 		end
@@ -865,18 +872,29 @@ end
 
 local function watchPad()
 	local wasOnPad = false
+	local offPadFor = 0
 	local elapsed = 0
 	RunService.Heartbeat:Connect(function(dt)
 		elapsed += dt
 		if elapsed < 0.2 then
 			return
 		end
+		local step = elapsed
 		elapsed = 0
 		local onPad = isOnPad()
 		-- Open on stepping on. Closing the panel while standing on the pad
 		-- keeps it closed until the player steps off and back on.
 		if onPad and not wasOnPad then
 			openPanel()
+		end
+		-- Close after staying off the pad for the exit grace, like a queue.
+		if onPad then
+			offPadFor = 0
+		else
+			offPadFor += step
+			if screenGui.Enabled and offPadFor >= GameConfig.LobbyPlatformExitGrace then
+				closePanel()
+			end
 		end
 		wasOnPad = onPad
 	end)
