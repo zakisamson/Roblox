@@ -14,6 +14,7 @@
 	state, answer keys, deadlines and winners never come from the client.
 ]]
 
+local MarketplaceService = game:GetService("MarketplaceService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local Workspace = game:GetService("Workspace")
@@ -32,6 +33,8 @@ local MapService = require(script.Parent.MapService)
 local QuestionService = require(script.Parent.QuestionService)
 local EffectService = require(script.Parent.EffectService)
 local DailyPowerups = require(script.Parent.DailyPowerups)
+local PurchasedPowerups = require(script.Parent.PurchasedPowerups)
+local ProductService = require(script.Parent.Parent.Services.ProductService)
 
 local RankedRaceService = {}
 
@@ -60,6 +63,8 @@ local participants: { Player } = {}
 local answerRate: { [number]: number } = {}
 local powerupRate: { [number]: number } = {}
 local seenRequests: { [number]: { [string]: number } } = {}
+-- What a player tried to use when they were offered a Robux purchase.
+local purchaseIntents: { [number]: { kind: string, targetUserId: number?, at: number } } = {}
 local questionSequence = 0
 local lastThreshold = 0
 
@@ -175,6 +180,7 @@ end
 
 local function makePowerupPayload(state: any): any
 	local daily = DailyPowerups.Remaining(state.player)
+	local purchased = PurchasedPowerups.Remaining(state.player)
 	local global = EffectService.GlobalSnapshot()
 	local pending = EffectService.PendingCounts(state.userId)
 	local targets = {}
@@ -199,10 +205,11 @@ local function makePowerupPayload(state: any): any
 	end
 
 	return {
-		-- Free daily power-ups left today; the global pool below still applies.
-		selfBuff = daily.SelfBuff,
-		targetedDebuff = daily.TargetedDebuff,
-		globalDebuff = daily.GlobalDebuff,
+		-- Usable now: today's free ones plus bought ones. The global pool below still applies.
+		selfBuff = daily.SelfBuff + purchased.SelfBuff,
+		targetedDebuff = daily.TargetedDebuff + purchased.TargetedDebuff,
+		globalDebuff = daily.GlobalDebuff + purchased.GlobalDebuff,
+		purchased = purchased,
 		dailyResetAt = DailyPowerups.NextResetAt(),
 		activeEffects = activeEffects,
 		pendingEffects = EffectService.PendingByKind(state.userId),
@@ -1039,9 +1046,55 @@ local function attachEventToActiveQuestion(state: any, event: any, isSelf: boole
 	return true
 end
 
+-- Spends today's free one first, then a bought one. Returns which was spent.
+local function spendPowerup(state: any, kind: string): string?
+	if DailyPowerups.TryConsume(state.player, kind) then
+		return "daily"
+	end
+	if PurchasedPowerups.TryConsume(state.player, kind) then
+		return "purchased"
+	end
+	return nil
+end
+
+local function refundPowerup(state: any, kind: string, source: string)
+	if source == "daily" then
+		DailyPowerups.Refund(state.player, kind)
+	else
+		PurchasedPowerups.Refund(state.player, kind)
+	end
+end
+
+-- Nothing left to spend: remember the attempt and offer it for Robux. The
+-- receipt handler below uses it right away once the purchase goes through.
+local function offerPurchase(state: any, kind: string, targetUserId: number?)
+	if not DataService.IsReady(state.player) then
+		rejectPowerup(state, "DATA_NOT_READY")
+		return
+	end
+	local productId = Config.Effects.Products[kind]
+	if type(productId) ~= "number" then
+		rejectPowerup(state, "PURCHASE_UNAVAILABLE")
+		return
+	end
+
+	purchaseIntents[state.userId] = { kind = kind, targetUserId = targetUserId, at = os.clock() }
+	local ok, err = pcall(function()
+		MarketplaceService:PromptProductPurchase(state.player, productId)
+	end)
+	if not ok then
+		purchaseIntents[state.userId] = nil
+		warn(`[RankedRace] Purchase prompt failed for {state.userId}: {err}`)
+		rejectPowerup(state, "PURCHASE_UNAVAILABLE")
+		return
+	end
+	log(`purchase offered user={state.userId} powerup={kind}`)
+end
+
 local function activateSelfBuff(state: any)
-	if not DailyPowerups.TryConsume(state.player, "SelfBuff") then
-		rejectPowerup(state, "NO_SELF_BUFF_CHARGES")
+	local source = spendPowerup(state, "SelfBuff")
+	if not source then
+		offerPurchase(state, "SelfBuff", nil)
 		return
 	end
 
@@ -1079,14 +1132,15 @@ local function activateTargetedDebuff(state: any, targetUserId: number)
 		rejectPowerup(state, "TARGET_EFFECT_QUEUE_FULL")
 		return
 	end
-	if not DailyPowerups.TryConsume(state.player, "TargetedDebuff") then
-		rejectPowerup(state, "NO_TARGETED_DEBUFF_CHARGES")
+	local source = spendPowerup(state, "TargetedDebuff")
+	if not source then
+		offerPurchase(state, "TargetedDebuff", target.userId)
 		return
 	end
 
 	local event = EffectService.QueueDebuff(target.userId, "TargetedDebuff", state.userId)
 	if not event then
-		DailyPowerups.Refund(state.player, "TargetedDebuff")
+		refundPowerup(state, "TargetedDebuff", source)
 		rejectPowerup(state, "TARGET_EFFECT_QUEUE_FULL")
 		return
 	end
@@ -1119,19 +1173,32 @@ local function activateGlobalDebuff(state: any)
 		return
 	end
 
-	-- Needs both today's free Global Debuff and a slot in the shared server pool.
-	if not DailyPowerups.Has(state.player, "GlobalDebuff") then
-		rejectPowerup(state, "NO_GLOBAL_DEBUFF_CHARGES")
+	-- Needs a slot in the shared server pool and one of the player's own
+	-- (free or bought). The pool is checked first so nobody pays for a
+	-- Global Debuff that cannot be used.
+	EffectService.TickGlobal()
+	local pool = EffectService.GlobalSnapshot()
+	if pool.inCooldown then
+		rejectPowerup(state, "GLOBAL_COOLDOWN")
+		return
+	end
+	if pool.charges <= 0 then
+		rejectPowerup(state, "NO_GLOBAL_CHARGES")
 		return
 	end
 
-	EffectService.TickGlobal()
+	local source = spendPowerup(state, "GlobalDebuff")
+	if not source then
+		offerPurchase(state, "GlobalDebuff", nil)
+		return
+	end
+
 	local accepted, reason = EffectService.TryConsumeGlobal()
 	if not accepted then
+		refundPowerup(state, "GlobalDebuff", source)
 		rejectPowerup(state, reason or "GLOBAL_UNAVAILABLE")
 		return
 	end
-	DailyPowerups.TryConsume(state.player, "GlobalDebuff")
 
 	for _, target in ipairs(eligible) do
 		local event = EffectService.QueueDebuff(target.userId, "GlobalDebuff", state.userId)
@@ -1150,6 +1217,49 @@ local function activateGlobalDebuff(state: any)
 		message = `Global Debuff hit {#eligible} opponent(s)`,
 	})
 	broadcastPowerupStates()
+end
+
+-- A finished Robux purchase is saved first, then used right away when the
+-- player bought it from a fresh prompt and is still racing. If it cannot be
+-- used (match over, target gone, pool on cooldown) it stays as a saved charge.
+local function usePurchasedNow(player: Player, kind: string)
+	local intent = purchaseIntents[player.UserId]
+	if not intent or intent.kind ~= kind then
+		return
+	end
+	purchaseIntents[player.UserId] = nil
+	if os.clock() - intent.at > Config.Effects.PurchaseIntentSeconds then
+		return
+	end
+
+	local state = stateOf(player)
+	if not active or phase ~= State.RUNNING or not state or state.status ~= "Racing" then
+		return
+	end
+	if kind == "SelfBuff" then
+		activateSelfBuff(state)
+	elseif kind == "TargetedDebuff" and intent.targetUserId then
+		activateTargetedDebuff(state, intent.targetUserId)
+	elseif kind == "GlobalDebuff" then
+		activateGlobalDebuff(state)
+	end
+end
+
+for kind, productId in pairs(Config.Effects.Products) do
+	ProductService.Register(productId, function(receiptInfo: any, player: Player): boolean
+		if not PurchasedPowerups.Grant(player, kind, tostring(receiptInfo.PurchaseId)) then
+			return false
+		end
+		log(`purchase granted user={player.UserId} powerup={kind} receipt={receiptInfo.PurchaseId}`)
+		task.defer(function()
+			local state = stateOf(player)
+			if state then
+				sendPowerupState(state)
+			end
+			usePurchasedNow(player, kind)
+		end)
+		return true
+	end)
 end
 
 function RankedRaceService.HandleUsePowerup(player: Player, payload: any)
@@ -1279,6 +1389,7 @@ local function prepareMatch(roster: { Player }): (boolean, string?)
 	answerRate = {}
 	powerupRate = {}
 	seenRequests = {}
+	purchaseIntents = {}
 	questionSequence = 0
 	lastThreshold = 0
 	winnerUserId = nil
@@ -1403,6 +1514,7 @@ function RankedRaceService.RunMatch(modeId: string, roster: { Player }): (boolea
 	answerRate = {}
 	powerupRate = {}
 	seenRequests = {}
+	purchaseIntents = {}
 	winnerUserId = nil
 	endReason = nil
 	resultsDeadline = 0

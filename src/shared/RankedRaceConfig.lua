@@ -54,6 +54,17 @@ RankedRaceConfig.Effects = {
 	-- The day rolls over at 00:00 at this UTC offset (0 = midnight UTC).
 	DailyResetUtcOffsetHours = 0,
 	MaxPendingDebuffsPerPlayer = 8,
+
+	-- Robux developer products sold once the free daily one is used up.
+	-- Prices are set in Creator Hub > Monetization > Developer Products.
+	Products = {
+		SelfBuff = 3748045368,
+		TargetedDebuff = 3748045451,
+		GlobalDebuff = 3748045453,
+	},
+	-- A purchase completed within this many seconds of its prompt is used
+	-- right away on the same target; otherwise it is kept as a saved charge.
+	PurchaseIntentSeconds = 120,
 }
 
 RankedRaceConfig.Platform = {

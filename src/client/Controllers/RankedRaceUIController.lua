@@ -5,6 +5,7 @@
 	state or winners.
 ]]
 
+local MarketplaceService = game:GetService("MarketplaceService")
 local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
@@ -164,21 +165,37 @@ local currentDuration = 0
 local questionVisible = false
 local latestTargets = {}
 local latestGlobalCooldownEndsAt = 0
-local latestDailyResetAt = 0
+local latestPowerupPayload = nil
+local renderPowerups
 
--- Rejections caused by an empty daily allowance get a readable message.
-local DAILY_EMPTY_REASONS = {
-	NO_SELF_BUFF_CHARGES = "Self Buff",
-	NO_TARGETED_DEBUFF_CHARGES = "Targeted Debuff",
-	NO_GLOBAL_DEBUFF_CHARGES = "Global Debuff",
-}
+-- Robux prices of the power-up products, shown when none are left to use.
+local productPrices = {}
+local pricesRequested = false
 
-local function dailyEmptyMessage(name)
-	local seconds = math.max(0, latestDailyResetAt - os.time())
-	local hours = math.floor(seconds / 3600)
-	local minutes = math.floor((seconds % 3600) / 60)
-	local wait = if hours > 0 then `{hours}h {minutes}m` else `{math.max(minutes, 1)}m`
-	return `No free {name} left today. Refills in {wait}.`
+local function requestProductPrices()
+	if pricesRequested then
+		return
+	end
+	pricesRequested = true
+	task.spawn(function()
+		for kind, productId in pairs(RankedRaceConfig.Effects.Products) do
+			local ok, info = pcall(function()
+				return MarketplaceService:GetProductInfo(productId, Enum.InfoType.Product)
+			end)
+			if ok and type(info) == "table" and type(info.PriceInRobux) == "number" then
+				productPrices[kind] = info.PriceInRobux
+			end
+		end
+		if latestPowerupPayload then
+			renderPowerups(latestPowerupPayload)
+		end
+	end)
+end
+
+-- Label for a power-up with nothing left: its Robux price (tapping buys one).
+local function buyLabel(kind)
+	local price = productPrices[kind]
+	return if price then `R${price}` else "BUY"
 end
 local resultsDeadline = 0
 local resultsVisible = false
@@ -1600,6 +1617,30 @@ function RankedRaceUIController.ShowFeedback(payload)
 	end)
 end
 
+-- Counts are what the player can use now (free daily + bought). At zero the
+-- row shows the Robux price instead, and tapping it offers the purchase.
+function renderPowerups(payload)
+	local hasTargets = #latestTargets > 0
+	local function show(kind, count, needsTargets)
+		if count > 0 then
+			setPowerupRow(kind, tostring(count), not needsTargets or hasTargets)
+		else
+			setPowerupRow(kind, buyLabel(kind), not needsTargets or hasTargets, COLORS.Gold)
+		end
+	end
+
+	show("SelfBuff", payload.selfBuff or 0, false)
+	show("TargetedDebuff", payload.targetedDebuff or 0, true)
+
+	-- Global also needs the shared pool, so its cooldown blocks using and buying.
+	if (payload.globalCooldownRemaining or 0) > 0 then
+		setPowerupRow("GlobalDebuff", `{math.ceil(payload.globalCooldownRemaining)}s`, false, COLORS.Orange)
+	else
+		latestGlobalCooldownEndsAt = 0
+		show("GlobalDebuff", payload.globalDebuff or 0, true)
+	end
+end
+
 function RankedRaceUIController.SetPowerupState(payload)
 	build()
 	if type(payload) ~= "table" then
@@ -1608,26 +1649,9 @@ function RankedRaceUIController.SetPowerupState(payload)
 
 	latestTargets = payload.targets or {}
 	latestGlobalCooldownEndsAt = payload.globalCooldownEndsAt or 0
-	latestDailyResetAt = payload.dailyResetAt or 0
-
-	local hasTargets = #latestTargets > 0
-	local selfCharges = payload.selfBuff or 0
-	local targetedCharges = payload.targetedDebuff or 0
-	setPowerupRow("SelfBuff", tostring(selfCharges), selfCharges > 0)
-	setPowerupRow("TargetedDebuff", tostring(targetedCharges), targetedCharges > 0 and hasTargets)
-
-	-- Counts are today's free power-ups. Global also waits for the shared pool,
-	-- but its cooldown only matters while the player still has one to use.
-	local globalDaily = payload.globalDebuff or 0
-	local globalRemaining = payload.globalCooldownRemaining or 0
-	if globalDaily <= 0 then
-		latestGlobalCooldownEndsAt = 0
-		setPowerupRow("GlobalDebuff", "0", false)
-	elseif globalRemaining > 0 then
-		setPowerupRow("GlobalDebuff", `{math.ceil(globalRemaining)}s`, false, COLORS.Orange)
-	else
-		setPowerupRow("GlobalDebuff", tostring(globalDaily), hasTargets and (payload.globalCharges or 0) > 0)
-	end
+	latestPowerupPayload = payload
+	requestProductPrices()
+	renderPowerups(payload)
 
 	if payload.activeEffects then
 		activeEffects = payload.activeEffects
@@ -1733,10 +1757,7 @@ function RankedRaceUIController.ShowToast(payload)
 		local token = prepareFeedback()
 		feedbackTitle.Text = "POWER-UP REJECTED"
 		feedbackTitle.TextColor3 = COLORS.Red
-		local dailyName = DAILY_EMPTY_REASONS[payload.reason]
-		feedbackSub.Text = if dailyName and latestDailyResetAt > 0
-			then dailyEmptyMessage(dailyName)
-			else tostring(payload.reason or "Unavailable")
+		feedbackSub.Text = tostring(payload.reason or "Unavailable")
 		task.delay(1.6, function()
 			if token == feedbackToken then
 				dismissFeedback()

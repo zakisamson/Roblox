@@ -63,6 +63,10 @@ local function defaultData()
 		},
 		-- Ranked free daily power-ups; day = 0 refills on first use (see DailyPowerups).
 		dailyPowerups = { day = 0 },
+		-- Ranked power-ups bought with Robux; they never expire.
+		purchasedPowerups = {},
+		-- Recent ProcessReceipt purchase ids, so a retried receipt is not granted twice.
+		processedReceipts = {},
 	}
 end
 
@@ -87,6 +91,12 @@ local function migrate(data: any)
 	end
 	if type(data.dailyPowerups) ~= "table" then
 		data.dailyPowerups = { day = 0 }
+	end
+	if type(data.purchasedPowerups) ~= "table" then
+		data.purchasedPowerups = {}
+	end
+	if type(data.processedReceipts) ~= "table" then
+		data.processedReceipts = {}
 	end
 	return data
 end
@@ -219,10 +229,17 @@ function DataService.RecordMatch(player: Player, entry: any, reward: any?, modeI
 	end
 end
 
-function DataService.Save(player: Player)
+-- False when this session runs on temporary data (load failed or no DataStore).
+function DataService.CanSave(player: Player): boolean
+	local session = sessions[player.UserId]
+	return store ~= nil and session ~= nil and session.canSave
+end
+
+-- Returns true once the data is stored.
+function DataService.Save(player: Player): boolean
 	local session = sessions[player.UserId]
 	if not store or not session or not session.canSave then
-		return
+		return false
 	end
 
 	local key = `player_{player.UserId}`
@@ -234,7 +251,7 @@ function DataService.Save(player: Player)
 		end)
 
 		if ok then
-			return
+			return true
 		end
 
 		warn(`[DataService] Save attempt {attempt} failed for {player.Name}: {err}`)
@@ -242,6 +259,7 @@ function DataService.Save(player: Player)
 	end
 
 	warn(`[DataService] Giving up saving {player.Name} this session`)
+	return false
 end
 
 function DataService.Release(player: Player)
