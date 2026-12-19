@@ -110,6 +110,29 @@ GameConfig.Sounds = {
 	Countdown = "",
 }
 
+-- ---------------------------------------------------------------------------
+-- Player records
+-- ---------------------------------------------------------------------------
+
+-- Weekly win counters reset every Monday 00:00 at this UTC offset (0 = UTC,
+-- same convention as TriviaConfig.DailyResetUtcOffsetHours).
+GameConfig.WeeklyResetUtcOffsetHours = 0
+
+local SECONDS_PER_WEEK = 7 * 86400
+-- Unix time 0 is a Thursday; Monday 1970-01-05 00:00 UTC is 4 days later.
+local FIRST_MONDAY = 4 * 86400
+
+-- Week number used to tell whether a stored weekly counter is still current.
+function GameConfig.WeekIndex(unixTime: number): number
+	local shifted = unixTime + GameConfig.WeeklyResetUtcOffsetHours * 3600
+	return math.floor((shifted - FIRST_MONDAY) / SECONDS_PER_WEEK)
+end
+
+-- Unix time when the week after `weekIndex` starts.
+function GameConfig.WeekEndsAt(weekIndex: number): number
+	return (weekIndex + 1) * SECONDS_PER_WEEK + FIRST_MONDAY - GameConfig.WeeklyResetUtcOffsetHours * 3600
+end
+
 function GameConfig.MinimumPlayers(): number
 	if GameConfig.DevMode then
 		return math.max(1, math.min(GameConfig.MinPlayers, GameConfig.DevMinPlayers))

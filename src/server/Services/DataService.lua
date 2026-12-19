@@ -12,6 +12,9 @@
 
 local DataStoreService = game:GetService("DataStoreService")
 local Players = game:GetService("Players")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local GameConfig = require(ReplicatedStorage.Shared.GameConfig)
 
 local STORE_NAME = "TrueOrFalse_PlayerData_v1"
 local RETRIES = 3
@@ -63,7 +66,24 @@ local function emptyTrivia()
 		streakDay = 0,
 		rewardDay = 0,
 		rewardsToday = 0,
+		-- Trivia true/false questions answered correctly, all time.
+		correctAnswers = 0,
 	}
+end
+
+-- Wins across every mode (casual, battle royale and ranked together).
+-- `week` is only valid while `weekIndex` matches GameConfig.WeekIndex(now);
+-- an older weekIndex means the counter belongs to a past week and reads as 0.
+local function emptyWins()
+	return {
+		allTime = 0,
+		week = 0,
+		weekIndex = 0,
+	}
+end
+
+local function currentWeek(): number
+	return GameConfig.WeekIndex(os.time())
 end
 
 local function defaultData()
@@ -71,6 +91,7 @@ local function defaultData()
 		version = 1,
 		-- Soft currency. Trivia Mode is the first source.
 		coins = 0,
+		wins = emptyWins(),
 		trivia = emptyTrivia(),
 		-- Casual + battle royale share this aggregate.
 		statistics = emptyStatistics(),
@@ -119,6 +140,19 @@ local function migrate(data: any)
 	end
 	if type(data.coins) ~= "number" then
 		data.coins = 0
+	end
+	if type(data.wins) ~= "table" then
+		-- Profiles saved before `wins` existed: carry the per-mode win counts
+		-- over so the all-time total does not start from zero.
+		data.wins = emptyWins()
+		data.wins.allTime = (tonumber(data.statistics.totalWins) or 0)
+			+ (tonumber(data.statisticsRanked.totalWins) or 0)
+	else
+		for key, value in emptyWins() do
+			if type(data.wins[key]) ~= type(value) then
+				data.wins[key] = value
+			end
+		end
 	end
 	if type(data.trivia) ~= "table" then
 		data.trivia = emptyTrivia()
@@ -246,6 +280,15 @@ function DataService.RecordMatch(player: Player, entry: any, reward: any?, modeI
 	stats.totalMatches += 1
 	if entry.rank == 1 then
 		stats.totalWins += 1
+
+		local wins = session.data.wins
+		local week = currentWeek()
+		if wins.weekIndex ~= week then
+			wins.weekIndex = week
+			wins.week = 0
+		end
+		wins.allTime += 1
+		wins.week += 1
 	end
 	if entry.rank <= 3 then
 		stats.totalPodiums += 1
@@ -258,6 +301,29 @@ function DataService.RecordMatch(player: Player, entry: any, reward: any?, modeI
 	if reward then
 		table.insert(session.data.collection.books, reward)
 	end
+end
+
+-- Adds correctly answered Trivia questions from one finished run.
+function DataService.RecordTriviaCorrect(player: Player, count: number)
+	local session = sessions[player.UserId]
+	if not session or count <= 0 then
+		return
+	end
+	session.data.trivia.correctAnswers += count
+end
+
+-- Player records in one read. `winsThisWeek` is already 0 when the stored
+-- counter belongs to a past week, so callers never see last week's wins.
+function DataService.GetRecords(player: Player)
+	local data = DataService.Get(player)
+	local wins = data.wins
+	local week = currentWeek()
+	return {
+		winsAllTime = wins.allTime,
+		winsThisWeek = if wins.weekIndex == week then wins.week else 0,
+		weekEndsAt = GameConfig.WeekEndsAt(week),
+		triviaCorrect = data.trivia.correctAnswers,
+	}
 end
 
 -- False when this session runs on temporary data (load failed or no DataStore).

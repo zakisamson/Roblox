@@ -308,6 +308,7 @@ local function finish(player: Player, run: Run)
 	end
 
 	trivia.runsCompleted += 1
+	DataService.RecordTriviaCorrect(player, score)
 	if perfect then
 		trivia.perfectRuns += 1
 	end
@@ -347,7 +348,9 @@ local function finish(player: Player, run: Run)
 		status = buildStatus(player),
 	})
 
-	if coinsAwarded > 0 then
+	-- Save when a stored counter moved; a run with no correct answer and no
+	-- coins waits for the next save (leave / shutdown).
+	if coinsAwarded > 0 or score > 0 then
 		task.spawn(DataService.Save, player)
 	end
 end
