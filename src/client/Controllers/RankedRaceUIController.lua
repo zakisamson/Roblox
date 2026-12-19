@@ -71,10 +71,11 @@ local COLORS = {
 	Silver = Color3.fromRGB(190, 198, 212),
 }
 
-local EFFECT_ROWS = {
-	{ kind = "SelfBuff", color = COLORS.Green },
-	{ kind = "TargetedDebuff", color = COLORS.Orange },
-	{ kind = "GlobalDebuff", color = COLORS.Purple },
+-- Power-up widget rows and status chips share these icons (art/icons/powerup_*.png).
+local POWERUP_ROWS = {
+	{ kind = "SelfBuff", image = "rbxassetid://112324809774978", modifier = RankedRaceConfig.Effects.SelfBuffModifier },
+	{ kind = "TargetedDebuff", image = "rbxassetid://91211897313810", modifier = RankedRaceConfig.Effects.DebuffModifier },
+	{ kind = "GlobalDebuff", image = "rbxassetid://97703992808325", modifier = RankedRaceConfig.Effects.DebuffModifier },
 }
 
 local RANK_COLORS = {
@@ -101,16 +102,15 @@ local racerRows = {}
 local boardData = { kind = "race", items = {} }
 local renderBoard
 
-local powerPanel
 local selfButton
-local selfCount
 local targetButton
-local targetCount
 local globalButton
-local globalCount
-local globalCooldownLabel
+local powerupRows = {}
 
-local effectValues = {}
+-- Effects on the current question and effects still queued for later ones.
+local statusRow
+local activeEffects = {}
+local pendingEffects = {}
 
 local targetPanel
 local targetList
@@ -325,21 +325,6 @@ local function part(parent, color, position, size, rotation, round)
 	return value
 end
 
-local function ring(parent, color, position, size, thickness)
-	local value = frame(parent, "Ring", color, 1)
-	value.AnchorPoint = Vector2.new(0.5, 0.5)
-	value.Position = position
-	value.Size = size
-	local rounding = Instance.new("UICorner")
-	rounding.CornerRadius = UDim.new(0.5, 0)
-	rounding.Parent = value
-	local outline = Instance.new("UIStroke")
-	outline.Color = color
-	outline.Thickness = thickness
-	outline.Parent = value
-	return value
-end
-
 local function renderStages()
 	for index, slot in ipairs(stageSlots) do
 		local item = if index <= finishPosition then index else nil
@@ -533,132 +518,149 @@ local function makeStageStrip()
 	sizeLimit(noticeLabel, 10, 14)
 end
 
-local function makeEffects()
-	local panel = frame(root, "Effects", COLORS.Panel, 0.04)
+-- Left power-up widget: one tappable row per power-up with its available count.
+local function makePowerupWidget()
+	local panel = frame(root, "Powerups", COLORS.Panel, 0.04)
 	canvasRect(panel, 44, 203, 124, 158)
 	corner(panel, 14)
 	stroke(panel, COLORS.Dark, 3)
 
-	for index, row in ipairs(EFFECT_ROWS) do
-		local item = frame(panel, `Effect_{row.kind}`, COLORS.PanelLight, 0)
-		item.Size = UDim2.new(0.86, 0, 0.26, 0)
-		item.Position = UDim2.new(0.07, 0, 0.06 + (index - 1) * 0.31, 0)
-		corner(item, 10)
+	for index, row in ipairs(POWERUP_ROWS) do
+		local button = textButton(panel, `Powerup_{row.kind}`, "", COLORS.PanelLight)
+		button.Size = UDim2.new(0.86, 0, 0.26, 0)
+		button.Position = UDim2.new(0.07, 0, 0.06 + (index - 1) * 0.31, 0)
 
-		local icon = frame(item, "Icon", row.color, 0)
+		local icon = Instance.new("ImageLabel")
+		icon.Name = "Icon"
+		icon.BackgroundTransparency = 1
+		icon.Image = row.image
+		icon.ScaleType = Enum.ScaleType.Fit
 		icon.AnchorPoint = Vector2.new(0, 0.5)
-		icon.Position = UDim2.new(0, 8, 0.5, 0)
-		icon.Size = UDim2.fromOffset(26, 26)
-		corner(icon, 13)
+		icon.Position = UDim2.new(0, 6, 0.5, 0)
+		icon.Size = UDim2.fromOffset(30, 30)
+		icon.Parent = button
 
-		local value = label(item, "Value", "0", 22, COLORS.Text, "h2")
+		local value = label(button, "Value", "0", 22, COLORS.Text, "h2")
 		value.Size = UDim2.new(0.6, -8, 1, 0)
 		value.Position = UDim2.new(0.4, 0, 0, 0)
 		value.TextXAlignment = Enum.TextXAlignment.Right
 		value.TextScaled = true
 		sizeLimit(value, 12, 22)
-		effectValues[row.kind] = value
+
+		powerupRows[row.kind] = { button = button, icon = icon, value = value }
 	end
+
+	selfButton = powerupRows.SelfBuff.button
+	targetButton = powerupRows.TargetedDebuff.button
+	globalButton = powerupRows.GlobalDebuff.button
 end
 
-local function updateEffects(modifiers)
-	local totals = {}
-	for _, modifier in ipairs(modifiers) do
-		totals[modifier.kind] = (totals[modifier.kind] or 0) + (modifier.modifier or 0)
+-- Dims a row that cannot be used right now; it stays tappable so the server can explain why.
+local function setPowerupRow(kind, text, usable, color)
+	local row = powerupRows[kind]
+	if not row then
+		return
 	end
-	for _, row in ipairs(EFFECT_ROWS) do
-		effectValues[row.kind].Text = formatModifier(totals[row.kind] or 0)
-	end
+	row.value.Text = text
+	row.value.TextColor3 = color or (if usable then COLORS.Text else COLORS.Muted)
+	row.icon.ImageTransparency = if usable then 0 else 0.55
 end
 
-local function drawArrowIcon(tile)
-	part(tile, COLORS.Text, UDim2.fromScale(0.5, 0.42), UDim2.fromScale(0.3, 0.3), 45, false)
-	part(tile, COLORS.Text, UDim2.fromScale(0.5, 0.74), UDim2.fromScale(0.16, 0.3), 0, false)
-end
-
-local function drawTargetIcon(tile)
-	ring(tile, COLORS.Text, UDim2.fromScale(0.5, 0.5), UDim2.fromScale(0.56, 0.56), 5)
-	part(tile, COLORS.Text, UDim2.fromScale(0.5, 0.5), UDim2.fromScale(0.14, 0.14), 0, true)
-end
-
-local function drawPeopleIcon(tile)
-	for _, x in ipairs({ 0.36, 0.64 }) do
-		part(tile, COLORS.Text, UDim2.fromScale(x, 0.38), UDim2.fromScale(0.2, 0.2), 0, true)
-		part(tile, COLORS.Text, UDim2.fromScale(x, 0.7), UDim2.fromScale(0.3, 0.26), 0, true)
-	end
-end
-
-local function makePowerCard(parent, name, title, color, value, valueColor, drawIcon, order)
-	local card = textButton(parent, name, "", COLORS.PanelLight)
-	card.Size = UDim2.new(0.3, 0, 1, 0)
-	card.LayoutOrder = order
-	card.Text = ""
-
-	local tile = frame(card, "Tile", color, 0)
-	tile.Size = UDim2.new(0.8, 0, 0.56, 0)
-	tile.Position = UDim2.new(0.1, 0, 0.05, 0)
-	corner(tile, 12)
-	drawIcon(tile)
-
-	local badge = frame(tile, "CountBadge", COLORS.Dark, 0.1)
-	badge.Size = UDim2.new(0.56, 0, 0.22, 0)
-	badge.Position = UDim2.new(0.44, 0, 0.78, 0)
-	corner(badge, 8)
-
-	local count = label(badge, "Count", "0", 14, COLORS.Text, "h2")
-	count.Size = UDim2.fromScale(1, 1)
-	count.TextXAlignment = Enum.TextXAlignment.Center
-	count.TextScaled = true
-	sizeLimit(count, 10, 14)
-
-	local titleLabel = label(card, "Title", title, 16, COLORS.Text, "h1")
-	titleLabel.Size = UDim2.new(0.94, 0, 0.2, 0)
-	titleLabel.Position = UDim2.new(0.03, 0, 0.62, 0)
-	titleLabel.TextXAlignment = Enum.TextXAlignment.Center
-	titleLabel.TextWrapped = true
-	titleLabel.TextScaled = true
-	sizeLimit(titleLabel, 10, 16)
-
-	local valueLabel = label(card, "Value", value, 24, valueColor, "h2")
-	valueLabel.Size = UDim2.new(1, 0, 0.14, 0)
-	valueLabel.Position = UDim2.new(0, 0, 0.84, 0)
-	valueLabel.TextXAlignment = Enum.TextXAlignment.Center
-	valueLabel.TextScaled = true
-	sizeLimit(valueLabel, 12, 24)
-
-	return card, count
-end
-
-local function makePowerups()
-	powerPanel = frame(root, "Powerups", COLORS.Panel, 0.04)
-	canvasRect(powerPanel, 1230, 668, 422, 266)
-	corner(powerPanel, 16)
-	stroke(powerPanel, COLORS.Dark, 4)
-
-	tab(powerPanel, "Header", "POWER-UPS", 0.62, COLORS.Gold)
-
-	local cards = frame(powerPanel, "Cards", COLORS.Panel, 1)
-	cards.Position = UDim2.new(0.03, 0, 0.24, 0)
-	cards.Size = UDim2.new(0.94, 0, 0.6, 0)
+-- Status chips sit just above the question panel's top-left corner.
+local function makeStatusRow()
+	statusRow = frame(questionPanel, "EffectStatus", COLORS.Panel, 1)
+	statusRow.AnchorPoint = Vector2.new(0, 1)
+	statusRow.Position = UDim2.new(0, 12, 0, -8)
+	statusRow.Size = UDim2.fromOffset(0, 34)
+	statusRow.AutomaticSize = Enum.AutomaticSize.X
+	statusRow.Visible = false
 
 	local layout = Instance.new("UIListLayout")
 	layout.FillDirection = Enum.FillDirection.Horizontal
-	layout.HorizontalAlignment = Enum.HorizontalAlignment.Center
 	layout.VerticalAlignment = Enum.VerticalAlignment.Center
-	layout.Padding = UDim.new(0.03, 0)
+	layout.Padding = UDim.new(0, 6)
 	layout.SortOrder = Enum.SortOrder.LayoutOrder
-	layout.Parent = cards
+	layout.Parent = statusRow
+end
 
-	selfButton, selfCount = makePowerCard(cards, "SelfBuff", "SELF BUFF", COLORS.Green, "+1", COLORS.Green, drawArrowIcon, 1)
-	targetButton, targetCount = makePowerCard(cards, "TargetedDebuff", "TARGETED DEBUFF", COLORS.Orange, "-1", COLORS.Red, drawTargetIcon, 2)
-	globalButton, globalCount = makePowerCard(cards, "GlobalDebuff", "GLOBAL DEBUFF", COLORS.Purple, "-1", COLORS.Purple, drawPeopleIcon, 3)
+local function makeStatusChip(row, value, queuedCount, order)
+	local queued = queuedCount > 0
+	local tint = if value > 0 then COLORS.Green else COLORS.Danger
 
-	globalCooldownLabel = label(powerPanel, "Cooldown", "Global shared: 3 / 3", 14, COLORS.Muted)
-	globalCooldownLabel.Size = UDim2.new(0.94, 0, 0.08, 0)
-	globalCooldownLabel.Position = UDim2.new(0.03, 0, 0.88, 0)
-	globalCooldownLabel.TextXAlignment = Enum.TextXAlignment.Center
-	globalCooldownLabel.TextScaled = true
-	sizeLimit(globalCooldownLabel, 10, 14)
+	local chip = frame(statusRow, `{row.kind}_{if queued then "Next" else "Now"}`, COLORS.Panel, if queued then 0.2 else 0)
+	chip.Size = UDim2.fromOffset(0, 34)
+	chip.AutomaticSize = Enum.AutomaticSize.X
+	chip.LayoutOrder = order
+	corner(chip, 10)
+	stroke(chip, tint, 2)
+
+	local chipPadding = Instance.new("UIPadding")
+	chipPadding.PaddingLeft = UDim.new(0, 5)
+	chipPadding.PaddingRight = UDim.new(0, 9)
+	chipPadding.Parent = chip
+
+	local layout = Instance.new("UIListLayout")
+	layout.FillDirection = Enum.FillDirection.Horizontal
+	layout.VerticalAlignment = Enum.VerticalAlignment.Center
+	layout.Padding = UDim.new(0, 4)
+	layout.SortOrder = Enum.SortOrder.LayoutOrder
+	layout.Parent = chip
+
+	local icon = Instance.new("ImageLabel")
+	icon.Name = "Icon"
+	icon.BackgroundTransparency = 1
+	icon.Image = row.image
+	icon.ScaleType = Enum.ScaleType.Fit
+	icon.Size = UDim2.fromOffset(26, 26)
+	icon.ImageTransparency = if queued then 0.3 else 0
+	icon.LayoutOrder = 1
+	icon.Parent = chip
+
+	local amount = label(chip, "Value", formatModifier(value), 18, tint, "h2")
+	amount.Size = UDim2.new(0, 0, 1, 0)
+	amount.AutomaticSize = Enum.AutomaticSize.X
+	amount.LayoutOrder = 2
+
+	if queued then
+		local tag = label(chip, "Next", if queuedCount > 1 then `NEXT ×{queuedCount}` else "NEXT", 11, COLORS.Muted, "h2")
+		tag.Size = UDim2.new(0, 0, 1, 0)
+		tag.AutomaticSize = Enum.AutomaticSize.X
+		tag.LayoutOrder = 3
+	end
+end
+
+-- Now: effects attached to the current question. Next: queued, one question each.
+local function renderStatus()
+	if not statusRow then
+		return
+	end
+	for _, child in ipairs(statusRow:GetChildren()) do
+		if child:IsA("GuiObject") then
+			child:Destroy()
+		end
+	end
+
+	local totals = {}
+	for _, effect in ipairs(activeEffects) do
+		totals[effect.kind] = (totals[effect.kind] or 0) + (effect.modifier or 0)
+	end
+
+	local order = 0
+	for _, row in ipairs(POWERUP_ROWS) do
+		local total = totals[row.kind] or 0
+		if total ~= 0 then
+			order += 1
+			makeStatusChip(row, total, 0, order)
+		end
+	end
+	for _, row in ipairs(POWERUP_ROWS) do
+		local count = pendingEffects[row.kind] or 0
+		if count > 0 then
+			order += 1
+			makeStatusChip(row, row.modifier, count, order)
+		end
+	end
+	statusRow.Visible = order > 0
 end
 
 local function closeTargetPanel()
@@ -707,7 +709,8 @@ end
 
 local function makeTargetPanel()
 	targetPanel = frame(root, "TargetPanel", COLORS.Panel, 0.03)
-	canvasRect(targetPanel, 1000, 300, 300, 320)
+	-- Opens beside the power-up widget so it never covers the question.
+	canvasRect(targetPanel, 182, 203, 300, 320)
 	corner(targetPanel, 16)
 	stroke(targetPanel, COLORS.Orange, 2)
 	targetPanel.Visible = false
@@ -1268,19 +1271,16 @@ local function build()
 
 	makeTopBar()
 	makeStageStrip()
-	makeEffects()
-	-- Temporarily hidden; uncomment to restore the Power-Ups widget.
-	-- makePowerups()
+	makePowerupWidget()
 	makeTargetPanel()
 	makeQuestionTimerGroup()
 	makeTimer()
 	makeQuestionPanel()
+	makeStatusRow()
 	makeBoard()
 	makeResults()
 	makeOverlays()
 
-	-- Temporarily disabled together with the hidden Power-Ups widget.
-	--[[
 	selfButton.Activated:Connect(function()
 		if powerupHandler then
 			powerupHandler("SelfBuff", nil)
@@ -1303,7 +1303,6 @@ local function build()
 			powerupHandler("GlobalDebuff", nil)
 		end
 	end)
-	]]
 
 	RunService.RenderStepped:Connect(function()
 		if not root or not root.Visible then
@@ -1330,14 +1329,13 @@ local function build()
 			end
 		end
 
-		if globalCooldownLabel and latestGlobalCooldownEndsAt > 0 then
+		-- Global pool cooldown counts down in the widget; the server republishes the pool when it resets.
+		if latestGlobalCooldownEndsAt > 0 then
 			local remaining = math.max(0, latestGlobalCooldownEndsAt - workspace:GetServerTimeNow())
 			if remaining > 0 then
-				globalCooldownLabel.Text = `Global cooldown: {math.ceil(remaining)}s`
-				globalCooldownLabel.TextColor3 = COLORS.Orange
+				setPowerupRow("GlobalDebuff", `{math.ceil(remaining)}s`, false, COLORS.Orange)
 			else
 				latestGlobalCooldownEndsAt = 0
-				globalCooldownLabel.TextColor3 = COLORS.Muted
 			end
 		end
 
@@ -1435,7 +1433,9 @@ function RankedRaceUIController.ShowStarting(payload)
 	setQuestionVisible(false)
 	questionVisible = false
 	targetPanel.Visible = false
-	updateEffects({})
+	activeEffects = {}
+	pendingEffects = {}
+	renderStatus()
 	localPosition = 0
 	if payload and payload.finishPosition then
 		finishPosition = payload.finishPosition
@@ -1501,18 +1501,11 @@ function RankedRaceUIController.ShowQuestion(payload)
 	penaltyLabel.Visible = not escapeLabel.Visible
 		and RankedRaceMath.IsLatePenaltyPosition(localPosition, RankedRaceConfig.Movement)
 
-	local modifiers = payload.modifiers or {}
-	if #modifiers > 0 then
-		local total = 0
-		for _, modifier in ipairs(modifiers) do
-			total += modifier.modifier or 0
-		end
-		categoryLabel.Text = string.format("%s  ·  MODIFIER %+d", categoryLabel.Text, total)
-	end
-	updateEffects(modifiers)
+	-- Effect chips above the panel replace the old "MODIFIER" suffix on the category.
+	activeEffects = payload.modifiers or {}
+	renderStatus()
 
 	paintAnswers(true)
-	closeTargetPanel()
 end
 
 function RankedRaceUIController.SetAnswersEnabled(enabled)
@@ -1530,6 +1523,9 @@ function RankedRaceUIController.ShowFeedback(payload)
 	paintAnswers(false)
 	questionVisible = false
 	timerLabel.Text = "—"
+	-- The resolved question used up its attached effects; queued ones stay.
+	activeEffects = {}
+	renderStatus()
 
 	local token = prepareFeedback()
 
@@ -1597,25 +1593,25 @@ function RankedRaceUIController.SetPowerupState(payload)
 	latestTargets = payload.targets or {}
 	latestGlobalCooldownEndsAt = payload.globalCooldownEndsAt or 0
 
-	-- Keep the state payload current while its visual widget is temporarily hidden.
-	if selfCount and targetCount and globalCount and globalCooldownLabel then
-		selfCount.Text = tostring(payload.selfBuff or 0)
-		targetCount.Text = tostring(payload.targetedDebuff or 0)
-		globalCount.Text = string.format("%d/%d", payload.globalCharges or 0, payload.globalMaxCharges or 3)
+	local hasTargets = #latestTargets > 0
+	local selfCharges = payload.selfBuff or 0
+	local targetedCharges = payload.targetedDebuff or 0
+	setPowerupRow("SelfBuff", tostring(selfCharges), selfCharges > 0)
+	setPowerupRow("TargetedDebuff", tostring(targetedCharges), targetedCharges > 0 and hasTargets)
 
-		local globalRemaining = payload.globalCooldownRemaining or 0
-		if globalRemaining > 0 then
-			globalCooldownLabel.Text = `Global cooldown: {math.ceil(globalRemaining)}s`
-			globalCooldownLabel.TextColor3 = COLORS.Orange
-		else
-			globalCooldownLabel.Text = string.format(
-				"Global shared: %d / %d",
-				payload.globalCharges or 0,
-				payload.globalMaxCharges or 3
-			)
-			globalCooldownLabel.TextColor3 = COLORS.Muted
-		end
+	local globalRemaining = payload.globalCooldownRemaining or 0
+	if globalRemaining > 0 then
+		setPowerupRow("GlobalDebuff", `{math.ceil(globalRemaining)}s`, false, COLORS.Orange)
+	else
+		local globalCharges = payload.globalCharges or 0
+		setPowerupRow("GlobalDebuff", tostring(globalCharges), globalCharges > 0 and hasTargets)
 	end
+
+	if payload.activeEffects then
+		activeEffects = payload.activeEffects
+	end
+	pendingEffects = payload.pendingEffects or {}
+	renderStatus()
 
 	if targetPanel.Visible then
 		rebuildTargets(latestTargets)

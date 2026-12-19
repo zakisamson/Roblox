@@ -188,9 +188,20 @@ local function makePowerupPayload(state: any): any
 		end
 	end
 
+	-- Effects already attached to the open question (display only).
+	local activeEffects = {}
+	local question = state.activeQuestion
+	if question and question.status == "Issued" then
+		for _, effect in ipairs(question.effects) do
+			table.insert(activeEffects, { kind = effect.kind, modifier = effect.modifier })
+		end
+	end
+
 	return {
 		selfBuff = charges.SelfBuff,
 		targetedDebuff = charges.TargetedDebuff,
+		activeEffects = activeEffects,
+		pendingEffects = EffectService.PendingByKind(state.userId),
 		globalCharges = global.charges,
 		globalMaxCharges = global.maxCharges,
 		globalCooldownEndsAt = global.cooldownEndsAt,
@@ -491,6 +502,8 @@ local function issueQuestion(state: any): any?
 
 	state.activeQuestion = question
 	sendQuestion(state, question)
+	-- Queued effects may have just moved onto this question; refresh the client's counts.
+	sendPowerupState(state)
 	log(
 		string.format(
 			"question issued user=%d pos=%d duration=%.2f penaltyLate=%s effects=%d",
@@ -1087,7 +1100,8 @@ local function activateTargetedDebuff(state: any, targetUserId: number)
 		return
 	end
 
-	local immediate = attachEventToActiveQuestion(target, event, false)
+	-- Targeted debuffs never hit the question the target is already answering;
+	-- they always wait in the queue and start on the target's next question.
 	broadcastEvent({
 		kind = "PowerupUsed",
 		powerupId = "TargetedDebuff",
@@ -1095,9 +1109,7 @@ local function activateTargetedDebuff(state: any, targetUserId: number)
 		sourceName = state.name,
 		targetUserId = target.userId,
 		targetName = target.name,
-		message = if immediate
-			then `Debuff applied to {target.name}'s active question`
-			else `Debuff queued for {target.name}`,
+		message = `Debuff queued for {target.name}'s next question`,
 	})
 	sendPowerupState(state)
 	sendPowerupState(target)

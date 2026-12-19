@@ -186,6 +186,20 @@ function EffectService.PendingCounts(userId: number): { self: number, debuff: nu
 	}
 end
 
+-- Queued (not yet attached) effects per kind, for the client's status chips.
+function EffectService.PendingByKind(userId: number): { [string]: number }
+	local record = ensure(userId)
+	local counts = {
+		SelfBuff = #record.pendingSelf,
+		TargetedDebuff = 0,
+		GlobalDebuff = 0,
+	}
+	for _, event in ipairs(record.pendingDebuff) do
+		counts[event.kind] = (counts[event.kind] or 0) + 1
+	end
+	return counts
+end
+
 function EffectService.Purge(userId: number)
 	local record = effects[userId]
 	if not record then
